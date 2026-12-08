@@ -1,7 +1,6 @@
 use super::{PowerManager, SleepMode};
 
 #[repr(C)]
-#[derive(Default)]
 struct SystemPowerCapabilities {
     power_button_present: u8,
     sleep_button_present: u8,
@@ -16,11 +15,29 @@ struct SystemPowerCapabilities {
     _padding: [u8; 64],
 }
 
+impl Default for SystemPowerCapabilities {
+    fn default() -> Self {
+        Self {
+            power_button_present: 0,
+            sleep_button_present: 0,
+            lid_present: 0,
+            system_s1: 0,
+            system_s2: 0,
+            system_s3: 0,
+            system_s4: 0,
+            system_s5: 0,
+            hiber_file_present: 0,
+            _padding: [0u8; 64],
+        }
+    }
+}
+
 #[link(name = "powrprof")]
 extern "system" {
     fn SetSuspendState(hibernate: u8, force: u8, wakeup_events_disabled: u8) -> u8;
     fn GetPwrCapabilities(lpspc: *mut SystemPowerCapabilities) -> u8;
 }
+
 pub struct OsPowerManager;
 
 impl PowerManager for OsPowerManager {
