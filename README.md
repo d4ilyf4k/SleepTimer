@@ -90,7 +90,7 @@ Download the latest archive for your platform from the **[Releases](https://gith
 
 #### Compile & Run
 ```bash
-git clone https://github.com
+git clone https://github.com/d4ilyf4k/SleepTimer
 cd SleepTimer
 cargo build --release
 ./target/release/SleepTimer
