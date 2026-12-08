@@ -23,6 +23,9 @@ pub use linux::OsPowerManager;
 pub fn init_platform_gui() {
     #[cfg(target_os = "linux")]
     gtk::init().expect("Не удалось инициализировать GTK для системного трея");
+
+    #[cfg(target_os = "macos")]
+    macos::init_macos_app();
 }
 
 /// Прокачка системных событий трея в цикле отрисовки
@@ -31,7 +34,14 @@ pub fn pump_platform_events() {
     while gtk::events_pending() {
         gtk::main_iteration_do(false);
     }
+
+    #[cfg(target_os = "windows")]
+    windows::pump_windows_messages();
+
+    #[cfg(target_os = "macos")]
+    macos::pump_macos_events();
 }
+
 
 #[cfg(target_os = "macos")]
 mod macos;

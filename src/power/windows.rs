@@ -65,3 +65,37 @@ impl PowerManager for OsPowerManager {
         ok != 0 && caps.system_s4 != 0 && caps.hiber_file_present != 0
     }
 }
+
+#[repr(C)]
+struct Msg {
+    hwnd: isize,
+    message: u32,
+    wparam: usize,
+    lparam: isize,
+    time: u32,
+    pt_x: i32,
+    pt_y: i32,
+}
+
+#[link(name = "user32")]
+extern "system" {
+    fn PeekMessageW(
+        lp_msg: *mut Msg,
+        hwnd: isize,
+        w_msg_filter_min: u32,
+        w_msg_filter_max: u32,
+        w_remove_msg: u32,
+    ) -> i32;
+    fn TranslateMessage(lp_msg: *const Msg) -> i32;
+    fn DispatchMessageW(lp_msg: *const Msg) -> isize;
+}
+
+pub fn pump_windows_messages() {
+    unsafe {
+        let mut msg = std::mem::zeroed::<Msg>();
+        while PeekMessageW(&mut msg, 0, 0, 0, 1) != 0 {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+}

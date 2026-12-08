@@ -11,32 +11,33 @@ permissions:
 
 jobs:
   build:
-    name: Build (${{ matrix.os }})
+    name: Build (${{ matrix.os }} - ${{ matrix.target }})
     runs-on: ${{ matrix.os }}
 
     strategy:
       fail-fast: false
+      max-parallel: 2
       matrix:
         include:
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
             bin_name: sleep_util
-            asset_name: sleep_util-linux-x86_64
+            asset_name: sleep_util-linux-x86_64.tar.gz
 
           - os: windows-latest
             target: x86_64-pc-windows-msvc
             bin_name: sleep_util.exe
-            asset_name: sleep_util-windows-x86_64.exe
+            asset_name: SleepTimer-windows-x86_64.exe
 
           - os: macos-latest
             target: aarch64-apple-darwin
             bin_name: sleep_util
-            asset_name: sleep_util-macos-apple-silicon
+            asset_name: SleepTimer-macos-apple-silicon.zip
 
           - os: macos-latest
             target: x86_64-apple-darwin
             bin_name: sleep_util
-            asset_name: sleep_util-macos-intel
+            asset_name: SleepTimer-macos-intel.zip
 
     steps:
       - name: Checkout repository
@@ -52,7 +53,7 @@ jobs:
         with:
           key: ${{ matrix.os }}-${{ matrix.target }}
 
-      - name: Install Linux system dependencies (GTK3, AppIndicator, X11/Wayland)
+      - name: Install Linux system dependencies
         if: matrix.os == 'ubuntu-latest'
         run: |
           sudo apt-get update
@@ -67,16 +68,141 @@ jobs:
             libxrandr-dev \
             libxi-dev \
             libgl1-mesa-dev \
-            libfontconfig1-dev
+            libfontconfig1-dev \
+            python3
 
       - name: Build release binary
         run: cargo build --release --target ${{ matrix.target }}
 
-      - name: Prepare artifact
+      - name: Package Windows executable (with embedded .ico)
+        if: matrix.os == 'windows-latest'
         shell: bash
         run: |
           mkdir -p dist
           cp target/${{ matrix.target }}/release/${{ matrix.bin_name }} dist/${{ matrix.asset_name }}
+
+      - name: Package macOS .app bundle with .icns icon
+        if: matrix.os == 'macos-latest'
+        shell: bash
+        run: |
+          mkdir -p dist
+          APP_DIR="dist/SleepTimer.app"
+          mkdir -p "$APP_DIR/Contents/MacOS"
+          mkdir -p "$APP_DIR/Contents/Resources"
+          cp target/${{ matrix.target }}/release/${{ matrix.bin_name }} "$APP_DIR/Contents/MacOS/sleep_util"
+          chmod +x "$APP_DIR/Contents/MacOS/sleep_util"
+
+          # Генерируем PNG-иконки через Python (без сторонних библиотек) и собираем .icns через iconutil
+          mkdir -p icon.iconset
+          python3 - << 'EOF'
+          import zlib, struct, math
+
+          def make_png(size):
+              raw = bytearray()
+              center = size / 2.0
+              radius = size * 0.44
+              scale = size / 64.0
+              for y in range(size):
+                  raw.append(0)
+                  for x in range(size):
+                      dx = x - center
+                      dy = y - center
+                      dist = math.hypot(dx, dy)
+                      if dist <= radius:
+                          outer = math.hypot(dx + 3.0 * scale, dy + 2.0 * scale) <= 14.0 * scale
+                          inner = math.hypot(dx - 4.0 * scale, dy + 5.0 * scale) <= 12.0 * scale
+                          if outer and not inner:
+                              raw.extend((76, 141, 245, 255))
+                          else:
+                              raw.extend((24, 28, 38, 255))
+                      else:
+                          raw.extend((0, 0, 0, 0))
+              def chunk(tag, data):
+                  return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xffffffff)
+              ihdr = struct.pack(">IIBBBBB", size, size, 8, 6, 0, 0, 0)
+              return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(bytes(raw), 9)) + chunk(b"IEND", b"")
+
+          for s, name in [(32, "icon_16x16@2x.png"), (32, "icon_32x32.png"), (64, "icon_32x32@2x.png"), (128, "icon_128x128.png"), (256, "icon_128x128@2x.png"), (256, "icon_256x256.png"), (512, "icon_256x256@2x.png"), (512, "icon_512x512.png")]:
+              with open(f"icon.iconset/{name}", "wb") as f:
+                  f.write(make_png(s))
+          EOF
+          iconutil -c icns icon.iconset -o "$APP_DIR/Contents/Resources/AppIcon.icns"
+
+          cat > "$APP_DIR/Contents/Info.plist" << 'EOF'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://apple.com">
+          <plist version="1.0">
+          <dict>
+              <key>CFBundleName</key>
+              <string>Sleep Timer</string>
+              <key>CFBundleDisplayName</key>
+              <string>Sleep Timer</string>
+              <key>CFBundleIdentifier</key>
+              <string>com.d4ilyf4k.sleeptimer</string>
+              <key>CFBundleVersion</key>
+              <string>1.0.1</string>
+              <key>CFBundleShortVersionString</key>
+              <string>1.0.1</string>
+              <key>CFBundleExecutable</key>
+              <string>sleep_util</string>
+              <key>CFBundleIconFile</key>
+              <string>AppIcon</string>
+              <key>CFBundlePackageType</key>
+              <string>APPL</string>
+              <key>NSHighResolutionCapable</key>
+              <true/>
+          </dict>
+          </plist>
+          EOF
+
+          cd dist && zip -r "${{ matrix.asset_name }}" SleepTimer.app && rm -rf SleepTimer.app
+
+      - name: Package Linux archive with icon and .desktop entry
+        if: matrix.os == 'ubuntu-latest'
+        shell: bash
+        run: |
+          mkdir -p dist/sleep_util_linux
+          cp target/${{ matrix.target }}/release/${{ matrix.bin_name }} dist/sleep_util_linux/sleep_util
+          chmod +x dist/sleep_util_linux/sleep_util
+
+          python3 - << 'EOF'
+          import zlib, struct, math
+          size = 256
+          raw = bytearray()
+          center = size / 2.0
+          radius = size * 0.44
+          scale = size / 64.0
+          for y in range(size):
+              raw.append(0)
+              for x in range(size):
+                  dx = x - center
+                  dy = y - center
+                  if math.hypot(dx, dy) <= radius:
+                      outer = math.hypot(dx + 3.0 * scale, dy + 2.0 * scale) <= 14.0 * scale
+                      inner = math.hypot(dx - 4.0 * scale, dy + 5.0 * scale) <= 12.0 * scale
+                      raw.extend((76, 141, 245, 255) if (outer and not inner) else (24, 28, 38, 255))
+                  else:
+                      raw.extend((0, 0, 0, 0))
+          def chunk(tag, data):
+              return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xffffffff)
+          png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", size, size, 8, 6, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(bytes(raw), 9)) + chunk(b"IEND", b"")
+          with open("dist/sleep_util_linux/sleep_util.png", "wb") as f:
+              f.write(png)
+          EOF
+
+          cat > dist/sleep_util_linux/sleep_util.desktop << 'EOF'
+          [Desktop Entry]
+          Name=Sleep Timer
+          Comment=Cross-platform sleep and hibernate timer
+          Exec=sleep_util
+          Icon=sleep_util
+          Terminal=false
+          Type=Application
+          Categories=Utility;System;
+          EOF
+
+          tar -czvf dist/${{ matrix.asset_name }} -C dist/sleep_util_linux .
+          rm -rf dist/sleep_util_linux
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
