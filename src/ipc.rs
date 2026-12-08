@@ -1,3 +1,4 @@
+use crate::i18n::{tr, Lang};
 use crate::power::{OsPowerManager, PowerManager, SleepMode};
 use interprocess::local_socket::{
     prelude::*, GenericFilePath, GenericNamespaced, ListenerOptions, Stream,
@@ -35,26 +36,24 @@ fn socket_name() -> interprocess::local_socket::Name<'static> {
     }
 }
 
-/// Отправка текстовой команды демону и получение ответа
 pub fn send_command(cmd: &str) -> Result<String, String> {
     let name = socket_name();
-    let conn = Stream::connect(name).map_err(|e| format!("Нет связи с демоном: {e}"))?;
+    let conn = Stream::connect(name).map_err(|e| format!("No connection to daemon: {e}"))?;
     let mut reader = BufReader::new(conn);
 
     reader
         .get_mut()
         .write_all(format!("{}\n", cmd).as_bytes())
-        .map_err(|e| format!("Ошибка записи в сокет: {e}"))?;
+        .map_err(|e| format!("Socket write error: {e}"))?;
 
     let mut response = String::new();
     reader
         .read_line(&mut response)
-        .map_err(|e| format!("Ошибка чтения из сокета: {e}"))?;
+        .map_err(|e| format!("Socket read error: {e}"))?;
 
     Ok(response.trim().to_string())
 }
 
-/// Гарантирует, что фоновый демон запущен (если нет — запускает отвязанный процесс)
 pub fn ensure_daemon_running() {
     if send_command("PING").is_ok() {
         return;
@@ -63,7 +62,7 @@ pub fn ensure_daemon_running() {
     #[cfg(unix)]
     let _ = std::fs::remove_file("/tmp/sleep_util_ipc.sock");
 
-    let exe = std::env::current_exe().expect("Не удалось определить путь к бинарнику");
+    let exe = std::env::current_exe().expect("Failed to determine binary path");
     let mut cmd = Command::new(exe);
     cmd.arg("--daemon")
         .stdin(Stdio::null())
@@ -98,7 +97,6 @@ pub fn ensure_daemon_running() {
     }
 }
 
-/// Запрос распарсенного статуса у демона
 pub fn get_status() -> Result<DaemonStatus, String> {
     let resp = send_command("STATUS")?;
     let parts: Vec<&str> = resp.split('|').collect();
@@ -128,11 +126,10 @@ pub fn get_status() -> Result<DaemonStatus, String> {
                 last_error: None,
             })
         }
-        _ => Err(format!("Неизвестный ответ демона: {resp}")),
+        _ => Err(format!("Unknown daemon response: {resp}")),
     }
 }
 
-/// Точка входа фонового демона (--daemon)
 pub fn run_daemon() {
     #[cfg(unix)]
     let _ = std::fs::remove_file("/tmp/sleep_util_ipc.sock");
@@ -142,12 +139,13 @@ pub fn run_daemon() {
     let active_task: Arc<Mutex<Option<TimerTask>>> = Arc::new(Mutex::new(None));
     let last_error: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
     let close_pref: Arc<Mutex<String>> = Arc::new(Mutex::new("ASK".to_string()));
+    let current_lang: Arc<Mutex<Lang>> = Arc::new(Mutex::new(Lang::detect_os()));
 
-    // Создаём меню и иконку трея (остаются строго в главном потоке)
+    let init_t = tr(*current_lang.lock().unwrap());
     let tray_menu = tray_icon::menu::Menu::new();
-    let item_open = tray_icon::menu::MenuItem::new("Открыть Sleep Timer", true, None);
-    let item_cancel = tray_icon::menu::MenuItem::new("Отменить таймер", true, None);
-    let item_quit = tray_icon::menu::MenuItem::new("Полный выход", true, None);
+    let item_open = tray_icon::menu::MenuItem::new(init_t.tray_open, true, None);
+    let item_cancel = tray_icon::menu::MenuItem::new(init_t.tray_cancel, true, None);
+    let item_quit = tray_icon::menu::MenuItem::new(init_t.tray_quit, true, None);
 
     let open_id = item_open.id().clone();
     let cancel_id = item_cancel.id().clone();
@@ -161,13 +159,12 @@ pub fn run_daemon() {
         .and_then(|icon| {
             tray_icon::TrayIconBuilder::new()
                 .with_menu(Box::new(tray_menu))
-                .with_tooltip("Sleep Timer: готов")
+                .with_tooltip(init_t.tray_ready)
                 .with_icon(icon)
                 .build()
                 .ok()
         });
 
-    // Поток мгновенной реакции на клики по меню трея
     let menu_task = Arc::clone(&active_task);
     thread::spawn(move || {
         while let Ok(event) = tray_icon::menu::MenuEvent::receiver().recv() {
@@ -185,7 +182,6 @@ pub fn run_daemon() {
         }
     });
 
-    // Фоновый поток отсчёта времени
     let worker_task = Arc::clone(&active_task);
     let worker_error = Arc::clone(&last_error);
     thread::spawn(move || {
@@ -210,15 +206,15 @@ pub fn run_daemon() {
         }
     });
 
-    // Поток IPC-сервера для общения с GUI
     let ipc_task = Arc::clone(&active_task);
     let ipc_error = Arc::clone(&last_error);
     let ipc_close_pref = Arc::clone(&close_pref);
+    let ipc_lang = Arc::clone(&current_lang);
     thread::spawn(move || {
         let listener = ListenerOptions::new()
             .name(socket_name())
             .create_sync()
-            .expect("Не удалось создать IPC-сокет демона");
+            .expect("Failed to create daemon IPC socket");
 
         for conn in listener.incoming().filter_map(Result::ok) {
             let mut reader = BufReader::new(conn);
@@ -284,6 +280,11 @@ pub fn run_daemon() {
                     "OK".to_string()
                 }
                 ["GET_CLOSE"] => ipc_close_pref.lock().unwrap().clone(),
+                ["SET_LANG", code] => {
+                    *ipc_lang.lock().unwrap() = Lang::from_code(code);
+                    "OK".to_string()
+                }
+                ["GET_LANG"] => ipc_lang.lock().unwrap().code().to_string(),
                 ["QUIT"] => {
                     let _ = reader.get_mut().write_all(b"BYE\n");
                     #[cfg(unix)]
@@ -299,29 +300,40 @@ pub fn run_daemon() {
         }
     });
 
-    // Главный поток демона крутит события GTK и обновляет подсказку трея
     let mut last_tooltip_update = Instant::now();
+    let mut applied_lang = *current_lang.lock().unwrap();
+
     loop {
         crate::power::pump_platform_events();
 
         if last_tooltip_update.elapsed() >= Duration::from_millis(500) {
+            let lang = *current_lang.lock().unwrap();
+            let t = tr(lang);
+
+            if lang != applied_lang {
+                item_open.set_text(t.tray_open);
+                item_cancel.set_text(t.tray_cancel);
+                item_quit.set_text(t.tray_quit);
+                applied_lang = lang;
+            }
+
             if let Some(ref tray) = tray_icon {
                 let tooltip = {
                     let guard = active_task.lock().unwrap();
                     if let Some(ref task) = *guard {
                         let rem = task.target_time.saturating_duration_since(Instant::now());
                         let m_name = match task.mode {
-                            SleepMode::Hibernate => "Гибернация",
-                            SleepMode::Suspend => "Сон",
+                            SleepMode::Hibernate => t.tray_hib_in,
+                            SleepMode::Suspend => t.tray_sleep_in,
                         };
                         format!(
-                            "Sleep Timer: {} через {:02}:{:02}",
+                            "Sleep Timer: {} {:02}:{:02}",
                             m_name,
                             rem.as_secs() / 60,
                             rem.as_secs() % 60
                         )
                     } else {
-                        "Sleep Timer: не активен".to_string()
+                        t.tray_idle.to_string()
                     }
                 };
                 let _ = tray.set_tooltip(Some(tooltip));

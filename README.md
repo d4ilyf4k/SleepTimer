@@ -1,58 +1,97 @@
-# Sleep Timer (`sleep_util`)
+🌐 **English** | [Русский](README.ru.md)
 
-**Кроссплатформенная системная утилита управления режимами энергосбережения (сон и гибернация) с фоновым планировщиком, IPC-взаимодействием и графическим интерфейсом.**
+# Sleep Timer (`SleepTimer`)
 
-> **Предыстория (Motivation):** Утилита родилась из максимально бытовой задачи — спокойно засыпать под видосики без паранойи за состояние устройства, чтобы не приходилось посреди ночи просыпаться с одним полуоткрытым глазом и тянуться к ноутбуку/компу ради его выключения. В процессе эволюции из простого PowerShell-скрипта проект вырос в полноценную нативную кроссплатформенную программу на Rust с работой в фоне и прямыми вызовами системных API.
+**A lightweight, cross-platform system utility for scheduling Sleep and Hibernate modes, built in pure Rust with a background IPC daemon, system tray integration, and native OS power APIs.**
 
----
-
-## 1. Назначение и область применения
-
-Программное средство (ПС) `sleep_util` предназначено для автоматизированного перевода персональных ЭВМ под управлением операционных систем семейства **Linux**, **Windows** и **macOS** в состояния пониженного энергопотребления (`Suspend` / `Hibernate`) по истечении заданного пользователем интервала времени.
-
-Утилита решает проблему отсутствия единого легковесного инструмента управления питанием, не зависящего от системных планировщиков задач (Task Scheduler, `cron`/`at`) и не требующего сохранения открытого графического окна в течение всего времени отсчёта.
+> **Motivation:** Born from a simple everyday need — falling asleep to videos without worrying about leaving your laptop or PC running all night. What started as a simple PowerShell script evolved into a native, zero-runtime cross-platform application.
 
 ---
 
-## 2. Обоснование выбора технологического стека и архитектуры
+## 1. Purpose and Scope
 
-При проектировании программного средства были приняты следующие инженерные решения:
+`SleepTimer` is designed to automatically transition personal computers running **Linux**, **Windows**, and **macOS** into low-power states (`Suspend` / `Hibernate`) after a user-defined interval.
 
-### 2.1. Выбор языка программирования (Rust)
-* **Отсутствие накладных расходов (Zero-cost abstractions):** В отличие от решений на базе Electron, .NET или JVM, компиляция в нативный машинный код позволяет получить единый автономный исполняемый файл без внешних сред выполнения (Runtime) и минимальным потреблением оперативной памяти (~2–4 МБ для фонового процесса).
-* **Безопасность работы с памятью и многопоточность:** Модель владения (Ownership) и система типов Rust гарантируют отсутствие гонок данных (Data Races) при синхронизации фонового потока таймера, сетевого IPC-потока и цикла отрисовки интерфейса (`Arc<Mutex<T>>`).
-* **Условная компиляция на уровне AST (`#[cfg(...)]`):** Позволяет изолировать платформно-зависимые системные вызовы на этапе компиляции без накладных расходов в рантайме и без использования текстового препроцессора.
-
-### 2.2. Архитектура «Клиент — Демон» (Client-Daemon) и IPC
-Для обеспечения отказоустойчивости таймера при закрытии графического окна применено разделение логики в рамках единого бинарного файла (режимы запуска `sleep_util` и `sleep_util --daemon`):
-* **Фоновый сервис (`--daemon`):** Запускается как отвязанный от родительского терминала процесс (вызов `setsid()` в POSIX-системах и флаг `DETACHED_PROCESS` в Win32). Удерживает состояние таймера в оперативной памяти, обслуживает иконку системного трея и выполняет системные вызовы управления питанием.
-* **Межпроцессное взаимодействие (IPC):** Реализовано поверх локальных сокетов ОС через крейт `interprocess` (**Unix Domain Sockets** в Linux/macOS и **Named Pipes** в Windows) с использованием простого текстового протокола (`PING`, `SET`, `CANCEL`, `STATUS`, `CAPS`, `SET_CLOSE`, `GET_CLOSE`, `QUIT`). Это позволяет мгновенно восстанавливать состояние интерфейса при повторном открытии окна и управлять демоном из сторонних скриптов.
-
-### 2.3. Отказ от вызова внешних утилит в пользу нативных API ОС
-Вместо порождения дочерних процессов командных оболочек (`powershell.exe`, `systemctl`, `pmset`) реализован единый контракт `trait PowerManager` с прямым обращением к подсистемам ядра и менеджерам сессий:
-* **Linux (`src/power/linux.rs`):** Взаимодействие с демоном `systemd-logind` напрямую по системной шине **D-Bus** (`org.freedesktop.login1.Manager`) посредством крейта `zbus`. Дополнительно реализован предварительный опрос `CanHibernate()` для динамической адаптации интерфейса.
-* **Windows (`src/power/windows.rs`):** Прямой FFI-вызов (`extern "system"`) функций `SetSuspendState` и `GetPwrCapabilities` из системной библиотеки `powrprof.dll` для управления питанием и проверки наличия файла гибернации (`hiberfil.sys`).
-* **macOS (`src/power/macos.rs`):** Прямая линковка с фреймворком ядра XNU **`IOKit.framework`** и вызов функций `IOPMFindPowerManagement` и `IOPMSleepSystem` через C ABI (`extern "C"`).
-
-### 2.4. Графический интерфейс и системный трей
-* **`eframe` / `egui`:** Выбран рендерер немедленного режима (Immediate Mode GUI) с аппаратным ускорением (OpenGL/WGPU), обеспечивающий детерминированную перерисовку, адаптивную вёрстку под произвольное разрешение экрана и программную генерацию иконок без внешних графических ассетов.
-* **`tray-icon`:** Обеспечивает нативную интеграцию в область уведомлений (Win32 Shell_NotifyIcon, macOS NSStatusBar, Linux AppIndicator/SNI).
+The utility solves the lack of a unified, lightweight power-management tool that does not rely on OS task schedulers (Windows Task Scheduler, `cron`/`at`) and does not require keeping a GUI window open during the countdown.
 
 ---
 
-## 3. Структура программного комплекса
+## 2. Technology Stack & Architectural Decisions
+
+### 2.1. Programming Language (Pure Rust)
+* **Zero-Cost Abstractions & Tiny Footprint:** Unlike Electron, .NET, or JVM-based apps, compiling directly to native machine code produces a single standalone binary with zero external runtime dependencies and minimal RAM usage (~2–4 MB for the background daemon).
+* **Memory Safety & Concurrency:** Rust's ownership model and type system guarantee data-race freedom across the background timer thread, IPC server thread, and GUI render loop (`Arc<Mutex<T>>`).
+* **AST-Level Conditional Compilation (`#[cfg(...)]`):** Isolates platform-specific OS calls at compile time with zero runtime overhead and without fragile C-style text preprocessors.
+
+### 2.2. Client–Daemon Architecture & Local IPC
+To ensure timer reliability even when the graphical window is closed, the single binary operates in two modes (`SleepTimer` GUI client and `SleepTimer --daemon`):
+* **Background Daemon (`--daemon`):** Spawns as a detached process (`setsid()` on POSIX systems and `DETACHED_PROCESS` flag on Win32). Holds timer state in memory, manages the system tray icon/menu, and executes native power API calls.
+* **Inter-Process Communication (IPC):** Built over OS local sockets via `interprocess` (**Unix Domain Sockets** on Linux/macOS and **Named Pipes** on Windows) using a clean text protocol (`PING`, `SET`, `CANCEL`, `STATUS`, `CAPS`, `SET_CLOSE`, `GET_CLOSE`, `SET_LANG`, `GET_LANG`, `QUIT`). This allows instant UI state restoration upon reopening and easy scripting integration.
+
+### 2.3. Direct OS Kernel & Session Calls (No Shell Wrappers)
+Instead of spawning external CLI processes (`powershell.exe`, `systemctl`, `pmset`), a unified `trait PowerManager` communicates directly with kernel subsystems and session managers:
+* **Linux (`src/power/linux.rs`):** Direct communication with `systemd-logind` over the system **D-Bus** (`org.freedesktop.login1.Manager`) via `zbus`, including pre-flight `CanHibernate()` capability checks.
+* **Windows (`src/power/windows.rs`):** Direct Win32 FFI calls (`extern "system"`) to `SetSuspendState` and `GetPwrCapabilities` in `powrprof.dll` to manage power states and verify `hiberfil.sys` availability.
+* **macOS (`src/power/macos.rs`):** Direct linking against XNU's **`IOKit.framework`** (`IOPMFindPowerManagement` and `IOPMSleepSystem`) via C ABI (`extern "C"`), paired with a native `NSApplication` Accessory event loop for the menu bar tray.
+
+### 2.4. GUI, Tray & Localization
+* **`eframe` / `egui`:** Hardware-accelerated Immediate Mode GUI with responsive layout, custom dark theme, and procedural icon rendering without external image assets.
+* **`tray-icon`:** Native system tray integration (Win32 `Shell_NotifyIcon`, macOS `NSStatusBar`, Linux AppIndicator/SNI) with a live countdown tooltip.
+* **Zero-Dependency i18n (`src/i18n.rs`):** Automatic OS locale detection on startup (`GetUserDefaultLocaleName` on Windows, `AppleLocale` / `LANG` on Unix) with a one-click `EN / RU` toggle synced between the UI and tray menu.
+
+---
+
+## 3. Project Structure
 
 ```text
 sleep_util/
 ├── .github/workflows/
-│   └── release.yml         # Конвейер CI/CD для кросс-платформенной сборки релизов
+│   └── release.yml         # CI/CD pipeline for cross-platform release builds
 ├── src/
-│   ├── main.rs             # Точка входа, GUI-клиент (egui), модальные диалоги
-│   ├── ipc.rs              # Логика фонового демона, IPC-сервер/клиент, управление треем
+│   ├── main.rs             # Entry point, GUI client (egui), modal dialogs
+│   ├── ipc.rs              # Background daemon, IPC server/client, tray management
+│   ├── i18n.rs             # OS locale detection and EN/RU localization strings
 │   └── power/
-│       ├── mod.rs          # Трейт PowerManager, условная компиляция модулей и событий ОС
-│       ├── linux.rs        # Реализация управления питанием через D-Bus (systemd-logind)
-│       ├── windows.rs      # Реализация через Win32 API (powrprof.dll)
-│       └── macos.rs        # Реализация через IOKit.framework
-├── Cargo.toml              # Манифест проекта и платформно-зависимые крейты
-└── Cargo.lock              # Фиксация версий графа зависимостей
+│       ├── mod.rs          # PowerManager trait, conditional compilation, OS event loops
+│       ├── linux.rs        # Linux D-Bus backend (systemd-logind)
+│       ├── windows.rs      # Windows Win32 API backend (powrprof.dll + user32)
+│       └── macos.rs        # macOS IOKit & AppKit FFI backend
+├── build.rs                # Procedural .ico generation and Win32 resource embedding
+├── Cargo.toml              # Package manifest and target-specific dependencies
+└── Cargo.lock              # Locked dependency graph
+```
+
+---
+
+## 4. Installation & Building
+
+### Pre-built Releases
+Download the latest archive for your platform from the **[Releases](https://github.com)** page:
+
+* **Windows (x64):** `SleepTimer-Windows-x64.zip` → extract and run `SleepTimer.exe`
+* **macOS (Apple Silicon):** `SleepTimer-macOS-AppleSilicon.zip` → extract and move `SleepTimer.app` to Applications
+* **macOS (Intel):** `SleepTimer-macOS-Intel.zip` → extract and move `SleepTimer.app` to Applications
+* **Linux (x64):** `SleepTimer-Linux-x64.tar.gz` → extract and run `./SleepTimer`
+
+> **Note for Windows & macOS users:** Because this is an independent open-source project without a paid commercial code-signing certificate, Windows SmartScreen or macOS Gatekeeper may display an unsigned application warning on first launch. Click *"More info" → "Run anyway"* (Windows) or right-click → *Open* (macOS).
+
+### Building from Source
+
+#### Prerequisites
+* **Rust toolchain** (`rustc` and `cargo` 1.75+)
+* **Linux only:** GTK3 and AppIndicator development libraries:
+  ```bash
+  # Fedora / RHEL
+  sudo dnf install gtk3-devel libayatana-appindicator-gtk3-devel libxdo-devel fontconfig-devel
+
+  # Ubuntu / Debian
+  sudo apt install libgtk-3-dev libayatana-appindicator3-dev libxdo-dev libfontconfig1-dev
+  ```
+
+#### Compile & Run
+```bash
+git clone https://github.com
+cd SleepTimer
+cargo build --release
+./target/release/SleepTimer
+```

@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod i18n;
 mod ipc;
 mod power;
 
@@ -9,6 +10,7 @@ use eframe::egui::{
 use font_kit::family_name::FamilyName;
 use font_kit::properties::Properties;
 use font_kit::source::SystemSource;
+use i18n::{tr, Lang};
 use ipc::DaemonStatus;
 use power::SleepMode;
 use std::time::{Duration, Instant};
@@ -21,6 +23,7 @@ enum CloseBehavior {
 }
 
 struct SleepApp {
+    lang: Lang,
     selected_mode: SleepMode,
     custom_minutes: u32,
     hibernate_supported: bool,
@@ -36,6 +39,10 @@ impl SleepApp {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
         setup_fonts(&cc.egui_ctx);
         setup_theme(&cc.egui_ctx);
+
+        let lang = ipc::send_command("GET_LANG")
+            .map(|c| Lang::from_code(&c))
+            .unwrap_or_else(|_| Lang::detect_os());
 
         let hibernate_supported = ipc::send_command("CAPS")
             .map(|res| res == "HIBERNATE_YES")
@@ -56,6 +63,7 @@ impl SleepApp {
         });
 
         Self {
+            lang,
             selected_mode: SleepMode::Suspend,
             custom_minutes: 45,
             hibernate_supported,
@@ -177,8 +185,8 @@ fn setup_theme(ctx: &egui::Context) {
 impl eframe::App for SleepApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         ctx.request_repaint_after(Duration::from_millis(250));
+        let t = tr(self.lang);
 
-        // Перехват нажатия на крестик окна
         if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
 
@@ -198,39 +206,37 @@ impl eframe::App for SleepApp {
             }
         }
 
-        // Опрашиваем состояние демона раз в 500 мс
         if self.last_poll.elapsed() >= Duration::from_millis(500) {
             self.refresh_status();
         }
 
-        // Модальное окно выбора действия при закрытии
         if self.show_close_dialog {
-            egui::Window::new("Закрытие программы")
+            egui::Window::new(t.close_dialog_title)
                 .collapsible(false)
                 .resizable(false)
                 .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
                 .show(ctx, |ui| {
                     ui.add_space(4.0);
                     ui.label(
-                        RichText::new("Что сделать при закрытии окна?")
+                        RichText::new(t.close_dialog_question)
                             .size(15.0)
                             .strong()
                             .color(Color32::WHITE),
                     );
                     ui.add_space(6.0);
                     ui.label(
-                        RichText::new("Если свернуть в трей, окно закроется, а таймер и иконка в трее продолжат работать.")
+                        RichText::new(t.close_dialog_desc)
                             .size(12.0)
                             .color(Color32::from_rgb(160, 170, 190)),
                     );
                     ui.add_space(10.0);
 
-                    ui.checkbox(&mut self.remember_choice, "Запомнить выбор на эту сессию");
+                    ui.checkbox(&mut self.remember_choice, t.remember_choice);
                     ui.add_space(12.0);
 
                     ui.horizontal(|ui| {
                         let btn_tray = egui::Button::new(
-                            RichText::new("Свернуть в трей")
+                            RichText::new(t.to_tray_btn)
                                 .size(13.0)
                                 .strong()
                                 .color(Color32::WHITE),
@@ -249,7 +255,7 @@ impl eframe::App for SleepApp {
                         }
 
                         let btn_quit = egui::Button::new(
-                            RichText::new("Выйти полностью")
+                            RichText::new(t.quit_full_btn)
                                 .size(13.0)
                                 .color(Color32::from_rgb(255, 110, 110)),
                         )
@@ -271,7 +277,7 @@ impl eframe::App for SleepApp {
 
                     ui.add_space(6.0);
                     ui.vertical_centered(|ui| {
-                        if ui.button("Отмена").clicked() {
+                        if ui.button(t.cancel_dialog_btn).clicked() {
                             self.show_close_dialog = false;
                         }
                     });
@@ -298,18 +304,35 @@ impl eframe::App for SleepApp {
                     .show(ui, |ui| {
                         ui.add_space(6.0);
 
-                        ui.vertical_centered(|ui| {
+                        // Заголовок + кнопка переключения языка в правом углу
+                        ui.horizontal(|ui| {
                             ui.label(
-                                RichText::new("Управление питанием")
+                                RichText::new(t.app_title)
                                     .size(20.0)
                                     .strong()
                                     .color(Color32::WHITE),
                             );
+
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                let lang_btn = egui::Button::new(
+                                    RichText::new(format!("🌐 {}", self.lang.code()))
+                                        .size(12.0)
+                                        .strong()
+                                        .color(Color32::from_rgb(200, 210, 230)),
+                                )
+                                .fill(Color32::from_rgb(30, 34, 44))
+                                .min_size(Vec2::new(54.0, 28.0));
+
+                                if ui.add(lang_btn).clicked() {
+                                    self.lang = self.lang.toggle();
+                                    let _ = ipc::send_command(&format!("SET_LANG {}", self.lang.code()));
+                                }
+                            });
                         });
 
                         ui.add_space(14.0);
 
-                        // Карточка статуса от демона
+                        // Карточка статуса
                         egui::Frame::none()
                             .fill(Color32::from_rgb(25, 28, 36))
                             .rounding(Rounding::same(12.0))
@@ -320,8 +343,8 @@ impl eframe::App for SleepApp {
 
                                 if self.status.active {
                                     let mode_label = match self.status.mode {
-                                        Some(SleepMode::Hibernate) => "Запланирована ГИБЕРНАЦИЯ",
-                                        _ => "Запланирован СОН",
+                                        Some(SleepMode::Hibernate) => t.scheduled_hibernate,
+                                        _ => t.scheduled_suspend,
                                     };
                                     let timer_color = match self.status.mode {
                                         Some(SleepMode::Hibernate) => {
@@ -375,16 +398,14 @@ impl eframe::App for SleepApp {
                                     ui.vertical_centered(|ui| {
                                         ui.add_space(12.0);
                                         ui.label(
-                                            RichText::new("Таймер не активен")
+                                            RichText::new(t.timer_inactive)
                                                 .size(16.0)
                                                 .color(Color32::from_rgb(130, 140, 160)),
                                         );
                                         ui.label(
-                                            RichText::new(
-                                                "Закрытие окна не останавливает фоновый таймер",
-                                            )
-                                            .size(12.0)
-                                            .color(Color32::from_rgb(90, 100, 115)),
+                                            RichText::new(t.timer_bg_hint)
+                                                .size(12.0)
+                                                .color(Color32::from_rgb(90, 100, 115)),
                                         );
                                         ui.add_space(12.0);
                                     });
@@ -393,10 +414,9 @@ impl eframe::App for SleepApp {
 
                         ui.add_space(14.0);
 
-                        // Переключатель режима показываем ТОЛЬКО если ОС поддерживает гибернацию
                         if self.hibernate_supported {
                             ui.label(
-                                RichText::new("Режим питания:")
+                                RichText::new(t.power_mode)
                                     .size(13.0)
                                     .color(Color32::from_rgb(160, 170, 190)),
                             );
@@ -405,7 +425,7 @@ impl eframe::App for SleepApp {
                             ui.columns(2, |cols| {
                                 let is_suspend = matches!(self.selected_mode, SleepMode::Suspend);
                                 let btn_suspend = egui::Button::new(
-                                    RichText::new("🌙 Сон").size(14.0).color(if is_suspend {
+                                    RichText::new(t.mode_sleep).size(14.0).color(if is_suspend {
                                         Color32::WHITE
                                     } else {
                                         Color32::LIGHT_GRAY
@@ -424,7 +444,7 @@ impl eframe::App for SleepApp {
 
                                 let is_hib = matches!(self.selected_mode, SleepMode::Hibernate);
                                 let btn_hib = egui::Button::new(
-                                    RichText::new("❄ Гибернация").size(14.0).color(if is_hib {
+                                    RichText::new(t.mode_hibernate).size(14.0).color(if is_hib {
                                         Color32::WHITE
                                     } else {
                                         Color32::LIGHT_GRAY
@@ -445,9 +465,8 @@ impl eframe::App for SleepApp {
                             ui.add_space(14.0);
                         }
 
-                        // Пресеты
                         ui.label(
-                            RichText::new("Быстрый старт:")
+                            RichText::new(t.quick_start)
                                 .size(13.0)
                                 .color(Color32::from_rgb(160, 170, 190)),
                         );
@@ -456,7 +475,7 @@ impl eframe::App for SleepApp {
                         ui.columns(3, |cols| {
                             for (idx, mins) in [30u64, 60, 90].iter().enumerate() {
                                 let btn = egui::Button::new(
-                                    RichText::new(format!("{} мин", mins)).size(14.0),
+                                    RichText::new(format!("{} {}", mins, t.min_short)).size(14.0),
                                 )
                                 .min_size(Vec2::new(cols[idx].available_width(), 38.0));
                                 if cols[idx].add(btn).clicked() {
@@ -467,9 +486,8 @@ impl eframe::App for SleepApp {
 
                         ui.add_space(14.0);
 
-                        // Своё время
                         ui.label(
-                            RichText::new("Своё время (в минутах):")
+                            RichText::new(t.custom_time)
                                 .size(13.0)
                                 .color(Color32::from_rgb(160, 170, 190)),
                         );
@@ -483,12 +501,12 @@ impl eframe::App for SleepApp {
 
                             ui.add(
                                 egui::Slider::new(&mut self.custom_minutes, 1..=240)
-                                    .suffix(" мин")
+                                    .suffix(format!(" {}", t.min_short))
                                     .clamping(egui::SliderClamping::Always),
                             );
 
                             let start_custom = egui::Button::new(
-                                RichText::new("Запустить")
+                                RichText::new(t.start_btn)
                                     .size(13.0)
                                     .strong()
                                     .color(Color32::WHITE),
@@ -503,10 +521,9 @@ impl eframe::App for SleepApp {
 
                         ui.add_space(14.0);
 
-                        // Кнопка отмены
                         if self.status.active {
                             let cancel_btn = egui::Button::new(
-                                RichText::new("Отменить таймер")
+                                RichText::new(t.cancel_btn)
                                     .size(14.0)
                                     .color(Color32::from_rgb(255, 110, 110)),
                             )
@@ -521,10 +538,9 @@ impl eframe::App for SleepApp {
                             ui.add_space(8.0);
                         }
 
-                        // Кнопка сброса запомненного действия при закрытии
                         if self.close_behavior != CloseBehavior::Ask {
                             let reset_btn = egui::Button::new(
-                                RichText::new("Сбросить «Запомнить выбор» при закрытии")
+                                RichText::new(t.reset_close_btn)
                                     .size(12.0)
                                     .color(Color32::from_rgb(130, 165, 220)),
                             )
@@ -539,9 +555,8 @@ impl eframe::App for SleepApp {
                             ui.add_space(6.0);
                         }
 
-                        // Кнопка остановки фонового демона
                         let quit_btn = egui::Button::new(
-                            RichText::new("Остановить фоновый процесс и выйти")
+                            RichText::new(t.quit_daemon_btn)
                                 .size(12.0)
                                 .color(Color32::from_rgb(150, 160, 175)),
                         )
@@ -557,7 +572,7 @@ impl eframe::App for SleepApp {
                         if let Some(ref err) = self.status.last_error {
                             ui.add_space(8.0);
                             ui.label(
-                                RichText::new(format!("Ошибка демона: {}", err))
+                                RichText::new(format!("{}: {}", t.daemon_err, err))
                                     .size(12.0)
                                     .color(Color32::from_rgb(255, 100, 100)),
                             );
@@ -585,7 +600,7 @@ fn main() -> eframe::Result<()> {
             .with_min_inner_size([380.0, 480.0])
             .with_resizable(true)
             .with_title("Sleep Timer")
-            .with_app_id("sleep_util")
+            .with_app_id("SleepTimer")
             .with_icon(std::sync::Arc::new(egui::IconData {
                 rgba,
                 width: w,
