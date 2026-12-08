@@ -92,7 +92,7 @@ sleep_util/
 
 #### Компиляция и запуск
 ```bash
-git clone https://github.com
+git clone https://github.com/d4ilyf4k/SleepTimer
 cd SleepTimer
 cargo build --release
 ./target/release/SleepTimer
