@@ -59,7 +59,11 @@ pub fn pump_macos_events() {
         let str_with_utf8: extern "C" fn(*mut c_void, *mut c_void, *const c_char) -> *mut c_void =
             std::mem::transmute(objc_msgSend as *const ());
         let mode_cstr = CString::new("kCFRunLoopDefaultMode").unwrap();
-        let default_mode = str_with_utf8(ns_string_cls, sel("stringWithUTF8String:"), mode_cstr.as_ptr());
+        let default_mode = str_with_utf8(
+            ns_string_cls,
+            sel("stringWithUTF8String:"),
+            mode_cstr.as_ptr(),
+        );
 
         let next_event: extern "C" fn(
             *mut c_void,
