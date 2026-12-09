@@ -666,31 +666,32 @@ impl eframe::App for SleepApp {
             });
         });
     }
-    fn main() -> eframe::Result<()> {
-        if std::env::args().any(|arg| arg == "--daemon") {
-            ipc::run_daemon();
-            return Ok(());
-        }
-        ipc::ensure_daemon_running();
-        let (rgba, w, h) = generate_rgba_icon(64);
-        let options = eframe::NativeOptions {
-            viewport: egui::ViewportBuilder::default()
-                .with_inner_size([470.0, 580.0])
-                .with_min_inner_size([390.0, 510.0])
-                .with_resizable(true)
-                .with_title("Sleep Timer")
-                .with_app_id("SleepTimer")
-                .with_icon(std::sync::Arc::new(egui::IconData {
-                    rgba,
-                    width: w,
-                    height: h,
-                })),
-            ..Default::default()
-        };
-        eframe::run_native(
-            "Sleep Timer",
-            options,
-            Box::new(|cc| Ok(Box::new(SleepApp::new(cc)))),
-        )
+}
+
+fn main() -> eframe::Result<()> {
+    if std::env::args().any(|arg| arg == "--daemon") {
+        ipc::run_daemon();
+        return Ok(());
     }
+    ipc::ensure_daemon_running();
+    let (rgba, w, h) = generate_rgba_icon(64);
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size([470.0, 580.0])
+            .with_min_inner_size([390.0, 510.0])
+            .with_resizable(true)
+            .with_title("Sleep Timer")
+            .with_app_id("SleepTimer")
+            .with_icon(std::sync::Arc::new(egui::IconData {
+                rgba,
+                width: w,
+                height: h,
+            })),
+        ..Default::default()
+    };
+    eframe::run_native(
+        "Sleep Timer",
+        options,
+        Box::new(|cc| Ok(Box::new(SleepApp::new(cc)))),
+    )
 }
