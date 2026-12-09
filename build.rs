@@ -52,7 +52,9 @@ fn main() {
         icon_dir.add_entry(ico::IconDirEntry::encode(&image).unwrap());
     }
     let file = File::create(&ico_path).expect("Не удалось создать app_icon.ico");
-    icon_dir.write(file).expect("Не удалось записать app_icon.ico");
+    icon_dir
+        .write(file)
+        .expect("Не удалось записать app_icon.ico");
 
     // На Windows вшиваем .ico прямо в ресурсы .exe
     #[cfg(windows)]
@@ -60,7 +62,10 @@ fn main() {
         let mut res = winresource::WindowsResource::new();
         res.set_icon(ico_path.to_str().unwrap());
         res.set("ProductName", "Sleep Timer");
-        res.set("FileDescription", "Cross-platform sleep and hibernate timer");
+        res.set(
+            "FileDescription",
+            "Cross-platform sleep and hibernate timer",
+        );
         res.set("CompanyName", "d4ilyf4k");
         res.set("OriginalFilename", "SleepTimer.exe");
         res.set("LegalCopyright", "Copyright (c) 2026 d4ilyf4k");

@@ -1,3 +1,4 @@
+use crate::config::AppConfig;
 use crate::i18n::{tr, Lang};
 use crate::power::{OsPowerManager, PowerManager, SleepMode};
 use interprocess::local_socket::{
@@ -136,12 +137,12 @@ pub fn run_daemon() {
 
     crate::power::init_platform_gui();
 
+    let loaded_cfg = AppConfig::load();
     let active_task: Arc<Mutex<Option<TimerTask>>> = Arc::new(Mutex::new(None));
     let last_error: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
-    let close_pref: Arc<Mutex<String>> = Arc::new(Mutex::new("ASK".to_string()));
-    let current_lang: Arc<Mutex<Lang>> = Arc::new(Mutex::new(Lang::detect_os()));
+    let config_state: Arc<Mutex<AppConfig>> = Arc::new(Mutex::new(loaded_cfg.clone()));
 
-    let init_t = tr(*current_lang.lock().unwrap());
+    let init_t = tr(loaded_cfg.lang);
     let tray_menu = tray_icon::menu::Menu::new();
     let item_open = tray_icon::menu::MenuItem::new(init_t.tray_open, true, None);
     let item_cancel = tray_icon::menu::MenuItem::new(init_t.tray_cancel, true, None);
@@ -182,12 +183,13 @@ pub fn run_daemon() {
         }
     });
 
+    // Плавный фоновый таймер с шагом 200 мс
     let worker_task = Arc::clone(&active_task);
     let worker_error = Arc::clone(&last_error);
     thread::spawn(move || {
         let power_mgr = OsPowerManager;
         loop {
-            thread::sleep(Duration::from_millis(500));
+            thread::sleep(Duration::from_millis(200));
 
             let mut guard = worker_task.lock().unwrap();
             if let Some(ref task) = *guard {
@@ -208,8 +210,7 @@ pub fn run_daemon() {
 
     let ipc_task = Arc::clone(&active_task);
     let ipc_error = Arc::clone(&last_error);
-    let ipc_close_pref = Arc::clone(&close_pref);
-    let ipc_lang = Arc::clone(&current_lang);
+    let ipc_cfg = Arc::clone(&config_state);
     thread::spawn(move || {
         let listener = ListenerOptions::new()
             .name(socket_name())
@@ -276,15 +277,28 @@ pub fn run_daemon() {
                     }
                 }
                 ["SET_CLOSE", val] => {
-                    *ipc_close_pref.lock().unwrap() = val.to_string();
+                    let mut cfg = ipc_cfg.lock().unwrap();
+                    cfg.close_behavior = val.to_string();
+                    cfg.save();
                     "OK".to_string()
                 }
-                ["GET_CLOSE"] => ipc_close_pref.lock().unwrap().clone(),
+                ["GET_CLOSE"] => ipc_cfg.lock().unwrap().close_behavior.clone(),
                 ["SET_LANG", code] => {
-                    *ipc_lang.lock().unwrap() = Lang::from_code(code);
+                    let mut cfg = ipc_cfg.lock().unwrap();
+                    cfg.lang = Lang::from_code(code);
+                    cfg.save();
                     "OK".to_string()
                 }
-                ["GET_LANG"] => ipc_lang.lock().unwrap().code().to_string(),
+                ["GET_LANG"] => ipc_cfg.lock().unwrap().lang.code().to_string(),
+                ["SET_CUSTOM", mins_str] => {
+                    if let Ok(mins) = mins_str.parse::<u32>() {
+                        let mut cfg = ipc_cfg.lock().unwrap();
+                        cfg.custom_minutes = mins.clamp(1, 240);
+                        cfg.save();
+                    }
+                    "OK".to_string()
+                }
+                ["GET_CUSTOM"] => ipc_cfg.lock().unwrap().custom_minutes.to_string(),
                 ["QUIT"] => {
                     let _ = reader.get_mut().write_all(b"BYE\n");
                     #[cfg(unix)]
@@ -301,13 +315,13 @@ pub fn run_daemon() {
     });
 
     let mut last_tooltip_update = Instant::now();
-    let mut applied_lang = *current_lang.lock().unwrap();
+    let mut applied_lang = config_state.lock().unwrap().lang;
 
     loop {
         crate::power::pump_platform_events();
 
-        if last_tooltip_update.elapsed() >= Duration::from_millis(500) {
-            let lang = *current_lang.lock().unwrap();
+        if last_tooltip_update.elapsed() >= Duration::from_millis(250) {
+            let lang = config_state.lock().unwrap().lang;
             let t = tr(lang);
 
             if lang != applied_lang {
@@ -341,6 +355,6 @@ pub fn run_daemon() {
             last_tooltip_update = Instant::now();
         }
 
-        thread::sleep(Duration::from_millis(50));
+        thread::sleep(Duration::from_millis(40));
     }
 }

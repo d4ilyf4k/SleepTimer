@@ -42,7 +42,6 @@ pub fn pump_platform_events() {
     macos::pump_macos_events();
 }
 
-
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
