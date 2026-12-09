@@ -34,10 +34,12 @@ Instead of spawning external CLI processes (`powershell.exe`, `systemctl`, `pmse
 * **Windows (`src/power/windows.rs`):** Direct Win32 FFI calls (`extern "system"`) to `SetSuspendState` and `GetPwrCapabilities` in `powrprof.dll` to manage power states and verify `hiberfil.sys` availability.
 * **macOS (`src/power/macos.rs`):** Direct linking against XNU's **`IOKit.framework`** (`IOPMFindPowerManagement` and `IOPMSleepSystem`) via C ABI (`extern "C"`), paired with a native `NSApplication` Accessory event loop for the menu bar tray.
 
-### 2.4. GUI, Tray & Localization
-* **`eframe` / `egui`:** Hardware-accelerated Immediate Mode GUI with responsive layout, custom dark theme, and procedural icon rendering without external image assets.
-* **`tray-icon`:** Native system tray integration (Win32 `Shell_NotifyIcon`, macOS `NSStatusBar`, Linux AppIndicator/SNI) with a live countdown tooltip.
-* **Zero-Dependency i18n (`src/i18n.rs`):** Automatic OS locale detection on startup (`GetUserDefaultLocaleName` on Windows, `AppleLocale` / `LANG` on Unix) with a one-click `EN / RU` toggle synced between the UI and tray menu.
+### 2.4. GUI, Tray, Localization & Persistence
+* **`eframe` / `egui`:** Hardware-accelerated Immediate Mode GUI with custom dark theme, CJK font fallback (`font-kit`), and procedural icons.
+* **`tray-icon`:** Native system tray integration (Win32, macOS, Linux) with a live countdown tooltip.
+* **Worldwide i18n (`src/i18n.rs`):** Zero-dependency localization for 7 languages (**EN, RU, ZH, JA, KO, ES, DE**) with automatic OS locale detection and UI-tray sync.
+* **Persistent Config & Native Autostart (`src/config.rs`, `src/autostart.rs`):** Saves user preferences to `config.ini` and manages OS-level background autostart (Windows Registry via Win32 FFI, Linux `~/.config/autostart`, and macOS `~/Library/LaunchAgents`).
+
 
 ---
 
@@ -50,7 +52,9 @@ sleep_util/
 ├── src/
 │   ├── main.rs             # Entry point, GUI client (egui), modal dialogs
 │   ├── ipc.rs              # Background daemon, IPC server/client, tray management
-│   ├── i18n.rs             # OS locale detection and EN/RU localization strings
+│   ├── config.rs           # Persistent user configuration storage (config.ini)
+│   ├── autostart.rs        # Native OS startup integration (Registry / LaunchAgents / autostart)
+|   ├── i18n.rs             # OS locale detection and EN/RU localization strings
 │   └── power/
 │       ├── mod.rs          # PowerManager trait, conditional compilation, OS event loops
 │       ├── linux.rs        # Linux D-Bus backend (systemd-logind)
@@ -90,7 +94,7 @@ Download the latest archive for your platform from the **[Releases](https://gith
 
 #### Compile & Run
 ```bash
-git clone https://github.com
+git clone https://github.com/d4ilyf4k/SleepTimer
 cd SleepTimer
 cargo build --release
 ./target/release/SleepTimer

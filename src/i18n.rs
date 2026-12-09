@@ -1,11 +1,44 @@
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Lang {
-    Ru,
     En,
+    Ru,
+    Zh,
+    Ja,
+    Ko,
+    Es,
+    De,
 }
 
 impl Lang {
-    /// Автоматическое определение языка системы через нативные механизмы ОС
+    pub const ALL: [Lang; 7] = [
+        Lang::En,
+        Lang::Ru,
+        Lang::Zh,
+        Lang::Ja,
+        Lang::Ko,
+        Lang::Es,
+        Lang::De,
+    ];
+
+    pub fn from_locale_str(locale: &str) -> Self {
+        let l = locale.trim().to_lowercase();
+        if l.starts_with("ru") {
+            Lang::Ru
+        } else if l.starts_with("zh") {
+            Lang::Zh
+        } else if l.starts_with("ja") {
+            Lang::Ja
+        } else if l.starts_with("ko") {
+            Lang::Ko
+        } else if l.starts_with("es") {
+            Lang::Es
+        } else if l.starts_with("de") {
+            Lang::De
+        } else {
+            Lang::En
+        }
+    }
+
     pub fn detect_os() -> Self {
         #[cfg(target_os = "windows")]
         {
@@ -16,10 +49,8 @@ impl Lang {
             let mut buf = [0u16; 85];
             let len = unsafe { GetUserDefaultLocaleName(buf.as_mut_ptr(), buf.len() as i32) };
             if len > 0 {
-                let locale = String::from_utf16_lossy(&buf[..(len as usize - 1)]).to_lowercase();
-                if locale.starts_with("ru") {
-                    return Lang::Ru;
-                }
+                let locale = String::from_utf16_lossy(&buf[..(len as usize - 1)]);
+                return Self::from_locale_str(&locale);
             }
             return Lang::En;
         }
@@ -30,25 +61,18 @@ impl Lang {
                 if let Ok(val) = std::env::var(var) {
                     let lower = val.to_lowercase();
                     if !lower.is_empty() && lower != "c" && lower != "posix" {
-                        return if lower.starts_with("ru") {
-                            Lang::Ru
-                        } else {
-                            Lang::En
-                        };
+                        return Self::from_locale_str(&lower);
                     }
                 }
             }
 
-            // Запасной вариант для macOS при запуске .app из Finder (где ENV пустой)
             #[cfg(target_os = "macos")]
             if let Ok(out) = std::process::Command::new("defaults")
                 .args(["read", "-g", "AppleLocale"])
                 .output()
             {
-                let locale = String::from_utf8_lossy(&out.stdout).trim().to_lowercase();
-                if locale.starts_with("ru") {
-                    return Lang::Ru;
-                }
+                let locale = String::from_utf8_lossy(&out.stdout);
+                return Self::from_locale_str(&locale);
             }
 
             Lang::En
@@ -57,23 +81,37 @@ impl Lang {
 
     pub fn code(&self) -> &'static str {
         match self {
-            Lang::Ru => "RU",
             Lang::En => "EN",
+            Lang::Ru => "RU",
+            Lang::Zh => "ZH",
+            Lang::Ja => "JA",
+            Lang::Ko => "KO",
+            Lang::Es => "ES",
+            Lang::De => "DE",
+        }
+    }
+
+    pub fn native_name(&self) -> &'static str {
+        match self {
+            Lang::En => "English",
+            Lang::Ru => "Русский",
+            Lang::Zh => "中文",
+            Lang::Ja => "日本語",
+            Lang::Ko => "한국어",
+            Lang::Es => "Español",
+            Lang::De => "Deutsch",
         }
     }
 
     pub fn from_code(s: &str) -> Self {
-        if s.eq_ignore_ascii_case("RU") {
-            Lang::Ru
-        } else {
-            Lang::En
-        }
-    }
-
-    pub fn toggle(&self) -> Self {
-        match self {
-            Lang::Ru => Lang::En,
-            Lang::En => Lang::Ru,
+        match s.trim().to_uppercase().as_str() {
+            "RU" => Lang::Ru,
+            "ZH" => Lang::Zh,
+            "JA" => Lang::Ja,
+            "KO" => Lang::Ko,
+            "ES" => Lang::Es,
+            "DE" => Lang::De,
+            _ => Lang::En,
         }
     }
 }
@@ -92,6 +130,7 @@ pub struct Texts {
     pub custom_time: &'static str,
     pub start_btn: &'static str,
     pub cancel_btn: &'static str,
+    pub autostart_label: &'static str,
     pub reset_close_btn: &'static str,
     pub quit_daemon_btn: &'static str,
     pub daemon_err: &'static str,
@@ -113,38 +152,6 @@ pub struct Texts {
 
 pub fn tr(lang: Lang) -> Texts {
     match lang {
-        Lang::Ru => Texts {
-            app_title: "Управление питанием",
-            scheduled_hibernate: "Запланирована ГИБЕРНАЦИЯ",
-            scheduled_suspend: "Запланирован СОН",
-            timer_inactive: "Таймер не активен",
-            timer_bg_hint: "Закрытие окна не останавливает фоновый таймер",
-            power_mode: "Режим питания:",
-            mode_sleep: "🌙 Сон",
-            mode_hibernate: "❄ Гибернация",
-            quick_start: "Быстрый старт:",
-            min_short: "мин",
-            custom_time: "Своё время (в минутах):",
-            start_btn: "Запустить",
-            cancel_btn: "Отменить таймер",
-            reset_close_btn: "Сбросить «Запомнить выбор» при закрытии",
-            quit_daemon_btn: "Остановить фоновый процесс и выйти",
-            daemon_err: "Ошибка демона",
-            close_dialog_title: "Закрытие программы",
-            close_dialog_question: "Что сделать при закрытии окна?",
-            close_dialog_desc: "Если свернуть в трей, окно закроется, а таймер и иконка в трее продолжат работать.",
-            remember_choice: "Запомнить выбор на эту сессию",
-            to_tray_btn: "Свернуть в трей",
-            quit_full_btn: "Выйти полностью",
-            cancel_dialog_btn: "Отмена",
-            tray_open: "Открыть Sleep Timer",
-            tray_cancel: "Отменить таймер",
-            tray_quit: "Полный выход",
-            tray_ready: "Sleep Timer: готов",
-            tray_idle: "Sleep Timer: не активен",
-            tray_sleep_in: "Сон через",
-            tray_hib_in: "Гибернация через",
-        },
         Lang::En => Texts {
             app_title: "Power Management",
             scheduled_hibernate: "HIBERNATION Scheduled",
@@ -159,13 +166,15 @@ pub fn tr(lang: Lang) -> Texts {
             custom_time: "Custom Time (minutes):",
             start_btn: "Start",
             cancel_btn: "Cancel Timer",
+            autostart_label: "Launch background daemon at OS startup",
             reset_close_btn: "Reset \"Remember choice\" on close",
             quit_daemon_btn: "Stop background daemon and quit",
             daemon_err: "Daemon error",
             close_dialog_title: "Close Application",
             close_dialog_question: "What should happen when closing the window?",
-            close_dialog_desc: "Minimizing to tray closes the window while the timer and tray icon stay active.",
-            remember_choice: "Remember my choice for this session",
+            close_dialog_desc:
+                "Minimizing to tray closes the window while the timer and tray icon stay active.",
+            remember_choice: "Remember my choice",
             to_tray_btn: "Minimize to Tray",
             quit_full_btn: "Quit Completely",
             cancel_dialog_btn: "Cancel",
@@ -176,6 +185,207 @@ pub fn tr(lang: Lang) -> Texts {
             tray_idle: "Sleep Timer: inactive",
             tray_sleep_in: "Sleep in",
             tray_hib_in: "Hibernate in",
+        },
+        Lang::Ru => Texts {
+            app_title: "Управление питанием",
+            scheduled_hibernate: "Запланирована ГИБЕРНАЦИЯ",
+            scheduled_suspend: "Запланирован СОН",
+            timer_inactive: "Таймер не активен",
+            timer_bg_hint: "Закрытие окна не останавливает фоновый таймер",
+            power_mode: "Режим питания:",
+            mode_sleep: "🌙 Сон",
+            mode_hibernate: "❄ Гибернация",
+            quick_start: "Быстрый старт:",
+            min_short: "мин",
+            custom_time: "Своё время (в минутах):",
+            start_btn: "Запустить",
+            cancel_btn: "Отменить таймер",
+            autostart_label: "Запускать фоновый процесс при старте ОС",
+            reset_close_btn: "Сбросить «Запомнить выбор» при закрытии",
+            quit_daemon_btn: "Остановить фоновый процесс и выйти",
+            daemon_err: "Ошибка демона",
+            close_dialog_title: "Закрытие программы",
+            close_dialog_question: "Что сделать при закрытии окна?",
+            close_dialog_desc:
+                "Если свернуть в трей, окно закроется, а таймер и иконка в трее продолжат работать.",
+            remember_choice: "Запомнить выбор",
+            to_tray_btn: "Свернуть в трей",
+            quit_full_btn: "Выйти полностью",
+            cancel_dialog_btn: "Отмена",
+            tray_open: "Открыть Sleep Timer",
+            tray_cancel: "Отменить таймер",
+            tray_quit: "Полный выход",
+            tray_ready: "Sleep Timer: готов",
+            tray_idle: "Sleep Timer: не активен",
+            tray_sleep_in: "Сон через",
+            tray_hib_in: "Гибернация через",
+        },
+        Lang::Zh => Texts {
+            app_title: "电源管理",
+            scheduled_hibernate: "已计划休眠 (Hibernate)",
+            scheduled_suspend: "已计划睡眠 (Sleep)",
+            timer_inactive: "定时器未激活",
+            timer_bg_hint: "关闭窗口不会停止后台定时器",
+            power_mode: "电源模式：",
+            mode_sleep: "🌙 睡眠",
+            mode_hibernate: "❄ 休眠",
+            quick_start: "快速启动：",
+            min_short: "分钟",
+            custom_time: "自定义时间（分钟）：",
+            start_btn: "启动",
+            cancel_btn: "取消定时器",
+            autostart_label: "开机自动启动后台服务",
+            reset_close_btn: "重置关闭窗口时的“记住选择”",
+            quit_daemon_btn: "停止后台进程并退出",
+            daemon_err: "后台服务错误",
+            close_dialog_title: "关闭程序",
+            close_dialog_question: "关闭窗口时执行什么操作？",
+            close_dialog_desc: "最小化到托盘将关闭窗口，但定时器和托盘图标仍会在后台运行。",
+            remember_choice: "记住我的选择",
+            to_tray_btn: "最小化到托盘",
+            quit_full_btn: "完全退出",
+            cancel_dialog_btn: "取消",
+            tray_open: "打开 Sleep Timer",
+            tray_cancel: "取消定时器",
+            tray_quit: "完全退出",
+            tray_ready: "Sleep Timer：就绪",
+            tray_idle: "Sleep Timer：未激活",
+            tray_sleep_in: "睡眠倒计时",
+            tray_hib_in: "休眠倒计时",
+        },
+        Lang::Ja => Texts {
+            app_title: "電源管理",
+            scheduled_hibernate: "休止状態 (Hibernate) を予約中",
+            scheduled_suspend: "スリープ (Sleep) を予約中",
+            timer_inactive: "タイマーは停止中です",
+            timer_bg_hint: "ウィンドウを閉じてもバックグラウンドで動作します",
+            power_mode: "電源モード：",
+            mode_sleep: "🌙 スリープ",
+            mode_hibernate: "❄ 休止状態",
+            quick_start: "クイック開始：",
+            min_short: "分",
+            custom_time: "カスタム時間（分）：",
+            start_btn: "開始",
+            cancel_btn: "タイマーをキャンセル",
+            autostart_label: "OS起動時にバックグラウンドサービスを開始",
+            reset_close_btn: "終了時の「選択を記憶」をリセット",
+            quit_daemon_btn: "バックグラウンドを停止して終了",
+            daemon_err: "デーモンエラー",
+            close_dialog_title: "アプリを閉じる",
+            close_dialog_question: "ウィンドウを閉じたときの動作は？",
+            close_dialog_desc: "トレイに最小化すると、ウィンドウを閉じた後もタイマーは継続します。",
+            remember_choice: "選択を記憶する",
+            to_tray_btn: "トレイに最小化",
+            quit_full_btn: "完全に終了",
+            cancel_dialog_btn: "キャンセル",
+            tray_open: "Sleep Timer を開く",
+            tray_cancel: "タイマーをキャンセル",
+            tray_quit: "完全に終了",
+            tray_ready: "Sleep Timer: 待機中",
+            tray_idle: "Sleep Timer: 停止中",
+            tray_sleep_in: "スリープまで",
+            tray_hib_in: "休止状態まで",
+        },
+        Lang::Ko => Texts {
+            app_title: "전원 관리",
+            scheduled_hibernate: "최대 절전 모드 예약됨",
+            scheduled_suspend: "절전 모드 예약됨",
+            timer_inactive: "타이머가 비활성화됨",
+            timer_bg_hint: "창을 닫아도 백그라운드 타이머는 계속 실행됩니다",
+            power_mode: "전원 모드:",
+            mode_sleep: "🌙 절전",
+            mode_hibernate: "❄ 최대 절전",
+            quick_start: "빠른 시작:",
+            min_short: "분",
+            custom_time: "사용자 지정 시간 (분):",
+            start_btn: "시작",
+            cancel_btn: "타이머 취소",
+            autostart_label: "OS 시작 시 백그라운드 데몬 자동 실행",
+            reset_close_btn: "창 닫기 시 '선택 기억' 초기화",
+            quit_daemon_btn: "백그라운드 프로세스 중지 및 종료",
+            daemon_err: "데몬 오류",
+            close_dialog_title: "프로그램 닫기",
+            close_dialog_question: "창을 닫을 때 어떻게 할까요?",
+            close_dialog_desc:
+                "트레이로 최소화하면 창은 닫히지만 타이머와 트레이 아이콘은 유지됩니다.",
+            remember_choice: "내 선택 기억하기",
+            to_tray_btn: "트레이로 최소화",
+            quit_full_btn: "완전히 종료",
+            cancel_dialog_btn: "취소",
+            tray_open: "Sleep Timer 열기",
+            tray_cancel: "타이머 취소",
+            tray_quit: "완전히 종료",
+            tray_ready: "Sleep Timer: 준비됨",
+            tray_idle: "Sleep Timer: 비활성",
+            tray_sleep_in: "절전까지",
+            tray_hib_in: "최대 절전까지",
+        },
+        Lang::Es => Texts {
+            app_title: "Gestión de Energía",
+            scheduled_hibernate: "HIBERNACIÓN Programada",
+            scheduled_suspend: "SUSPENSIÓN Programada",
+            timer_inactive: "Temporizador inactivo",
+            timer_bg_hint: "Cerrar la ventana mantiene el temporizador activo en segundo plano",
+            power_mode: "Modo de energía:",
+            mode_sleep: "🌙 Suspender",
+            mode_hibernate: "❄ Hibernar",
+            quick_start: "Inicio rápido:",
+            min_short: "min",
+            custom_time: "Tiempo personalizado (minutos):",
+            start_btn: "Iniciar",
+            cancel_btn: "Cancelar temporizador",
+            autostart_label: "Iniciar demonio en segundo plano al arrancar el SO",
+            reset_close_btn: "Restablecer \"Recordar elección\" al cerrar",
+            quit_daemon_btn: "Detener proceso en segundo plano y salir",
+            daemon_err: "Error del demonio",
+            close_dialog_title: "Cerrar aplicación",
+            close_dialog_question: "¿Qué hacer al cerrar la ventana?",
+            close_dialog_desc:
+                "Minimizar a la bandeja cierra la ventana pero mantiene activo el temporizador.",
+            remember_choice: "Recordar mi elección",
+            to_tray_btn: "Minimizar a la bandeja",
+            quit_full_btn: "Salir por completo",
+            cancel_dialog_btn: "Cancelar",
+            tray_open: "Abrir Sleep Timer",
+            tray_cancel: "Cancelar temporizador",
+            tray_quit: "Salir por completo",
+            tray_ready: "Sleep Timer: listo",
+            tray_idle: "Sleep Timer: inactivo",
+            tray_sleep_in: "Suspensión en",
+            tray_hib_in: "Hibernación en",
+        },
+        Lang::De => Texts {
+            app_title: "Energieverwaltung",
+            scheduled_hibernate: "RUHEZUSTAND geplant",
+            scheduled_suspend: "ENERGIESPARMODUS geplant",
+            timer_inactive: "Timer ist inaktiv",
+            timer_bg_hint: "Das Schließen des Fensters stoppt den Hintergrund-Timer nicht",
+            power_mode: "Energiemodus:",
+            mode_sleep: "🌙 Energie sparen",
+            mode_hibernate: "❄ Ruhezustand",
+            quick_start: "Schnellstart:",
+            min_short: "Min.",
+            custom_time: "Eigene Zeit (Minuten):",
+            start_btn: "Starten",
+            cancel_btn: "Timer abbrechen",
+            autostart_label: "Hintergrunddienst beim Systemstart ausführen",
+            reset_close_btn: "„Auswahl merken“ beim Schließen zurücksetzen",
+            quit_daemon_btn: "Hintergrundprozess stoppen und beenden",
+            daemon_err: "Daemon-Fehler",
+            close_dialog_title: "Anwendung schließen",
+            close_dialog_question: "Was soll beim Schließen des Fensters passieren?",
+            close_dialog_desc: "Beim Minimieren in den Tray läuft der Timer im Hintergrund weiter.",
+            remember_choice: "Auswahl merken",
+            to_tray_btn: "In Tray minimieren",
+            quit_full_btn: "Vollständig beenden",
+            cancel_dialog_btn: "Abbrechen",
+            tray_open: "Sleep Timer öffnen",
+            tray_cancel: "Timer abbrechen",
+            tray_quit: "Vollständig beenden",
+            tray_ready: "Sleep Timer: bereit",
+            tray_idle: "Sleep Timer: inaktiv",
+            tray_sleep_in: "Energiesparen in",
+            tray_hib_in: "Ruhezustand in",
         },
     }
 }

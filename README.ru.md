@@ -36,10 +36,12 @@
 * **Windows (`src/power/windows.rs`):** Прямой FFI-вызов (`extern "system"`) функций `SetSuspendState` и `GetPwrCapabilities` из системной библиотеки `powrprof.dll` для управления питанием и проверки наличия файла гибернации (`hiberfil.sys`), а также нативный цикл обработки сообщений Win32 (`PeekMessageW` / `DispatchMessageW` из `user32.dll`) для работы меню трея.
 * **macOS (`src/power/macos.rs`):** Прямая линковка с фреймворком ядра XNU **`IOKit.framework`** (`IOPMFindPowerManagement` и `IOPMSleepSystem`) через C ABI (`extern "C"`), а также инициализация `NSApplication` в режиме *Accessory* и прокачка `NSRunLoop` через Objective-C FFI для корректной работы трея в строке меню без дублирования иконки в Dock.
 
-### 2.4. Графический интерфейс, трей и локализация
-* **`eframe` / `egui`:** Выбран рендерер немедленного режима (Immediate Mode GUI) с аппаратным ускорением (OpenGL/WGPU), обеспечивающий детерминированную перерисовку, адаптивную вёрстку под произвольное разрешение экрана и программную генерацию иконок без внешних графических ассетов.
-* **`tray-icon`:** Обеспечивает нативную интеграцию в область уведомлений (Win32 `Shell_NotifyIcon`, macOS `NSStatusBar`, Linux AppIndicator/SNI) с динамической подсказкой обратного отсчёта.
-* **Встроенная локализация (`src/i18n.rs`):** Автоматическое определение системной локали ОС при запуске (`GetUserDefaultLocaleName` в Windows, `AppleLocale` / `LANG` в Unix-системах) без внешних зависимостей и ручной переключатель `EN / RU` с синхронизацией языка между окном и меню трея.
+### 2.4. Графический интерфейс, трей, локализация и хранение настроек
+* **`eframe` / `egui`:** Графический интерфейс с аппаратным ускорением (Immediate Mode GUI), поддержкой системных CJK-шрифтов через `font-kit` и программной генерацией иконок.
+* **`tray-icon`:** Нативная интеграция в системный трей (Win32, macOS, Linux) с динамической подсказкой обратного отсчёта.
+* **Мультиязычность (`src/i18n.rs`):** Локализация без внешних зависимостей для 7 языков (**EN, RU, ZH, JA, KO, ES, DE**) с автоопределением локали ОС и синхронизацией с треем.
+* **Конфигурация и нативный автозапуск (`src/config.rs`, `src/autostart.rs`):** Сохранение настроек в `config.ini` и управление автозапуском демона (реестр Windows через Win32 FFI, Linux `~/.config/autostart` и macOS `~/Library/LaunchAgents`).
+
 
 ---
 
@@ -52,6 +54,8 @@ sleep_util/
 ├── src/
 │   ├── main.rs             # Точка входа, GUI-клиент (egui), модальные диалоги
 │   ├── ipc.rs              # Логика фонового демона, IPC-сервер/клиент, управление треем
+│   ├── config.rs           # Сохранение пользовательских настроек на диск (config.ini)
+│   ├── autostart.rs        # Нативный автозапуск при старте ОС (реестр / LaunchAgents / autostart)
 │   ├── i18n.rs             # Автоопределение языка ОС и таблицы локализации (RU / EN)
 │   └── power/
 │       ├── mod.rs          # Трейт PowerManager, условная компиляция модулей и событий ОС
@@ -92,7 +96,7 @@ sleep_util/
 
 #### Компиляция и запуск
 ```bash
-git clone https://github.com
+git clone https://github.com/d4ilyf4k/SleepTimer
 cd SleepTimer
 cargo build --release
 ./target/release/SleepTimer
