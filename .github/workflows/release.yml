@@ -235,3 +235,18 @@ jobs:
         with:
           files: artifacts/*
           generate_release_notes: true
+
+  winget:
+    name: Publish to WinGet
+    needs: release
+    runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/')
+
+    steps:
+      - name: Submit PR to microsoft/winget-pkgs
+        uses: vedantmgoyal9/winget-releaser@main
+        with:
+          identifier: d4ilyf4k.SleepTimer
+          version: ${{ github.ref_name }}
+          installers-regex: 'SleepTimer-Windows-x64\.zip$'
+          token: ${{ secrets.WINGET_TOKEN }}

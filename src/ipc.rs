@@ -117,6 +117,7 @@ pub fn get_status() -> Result<DaemonStatus, String> {
         ["ACTIVE", mode_str, rem_str, total_str] => {
             let mode = match *mode_str {
                 "HIBERNATE" => Some(SleepMode::Hibernate),
+                "SHUTDOWN" => Some(SleepMode::Shutdown),
                 _ => Some(SleepMode::Suspend),
             };
             Ok(DaemonStatus {
@@ -229,10 +230,10 @@ pub fn run_daemon() {
                 ["PING"] => "PONG".to_string(),
                 ["SET", secs_str, mode_str] => {
                     if let Ok(secs) = secs_str.parse::<u64>() {
-                        let mode = if *mode_str == "HIBERNATE" {
-                            SleepMode::Hibernate
-                        } else {
-                            SleepMode::Suspend
+                        let mode = match *mode_str {
+                            "HIBERNATE" => SleepMode::Hibernate,
+                            "SHUTDOWN" => SleepMode::Shutdown,
+                            _ => SleepMode::Suspend,
                         };
                         *ipc_error.lock().unwrap() = None;
                         let now = Instant::now();
@@ -262,6 +263,7 @@ pub fn run_daemon() {
                         let m = match task.mode {
                             SleepMode::Suspend => "SUSPEND",
                             SleepMode::Hibernate => "HIBERNATE",
+                            SleepMode::Shutdown => "SHUTDOWN",
                         };
                         format!("ACTIVE|{}|{}|{}", m, rem, total)
                     } else {
@@ -338,6 +340,7 @@ pub fn run_daemon() {
                         let rem = task.target_time.saturating_duration_since(Instant::now());
                         let m_name = match task.mode {
                             SleepMode::Hibernate => t.tray_hib_in,
+                            SleepMode::Shutdown => t.tray_shutdown_in,
                             SleepMode::Suspend => t.tray_sleep_in,
                         };
                         format!(
