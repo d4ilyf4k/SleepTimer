@@ -119,6 +119,17 @@ impl PowerManager for OsPowerManager {
                 "Классическая гибернация недоступна на macOS через IOKit (используйте Сон)"
                     .to_string(),
             ),
+            SleepMode::Shutdown => {
+                let status = std::process::Command::new("osascript")
+                    .args(["-e", "tell application \"System Events\" to shut down"])
+                    .status()
+                    .map_err(|e| format!("Failed to invoke System Events shutdown: {e}"))?;
+                if status.success() {
+                    Ok(())
+                } else {
+                    Err("macOS shutdown request was cancelled or denied".to_string())
+                }
+            }
         }
     }
 

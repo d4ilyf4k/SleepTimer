@@ -11,6 +11,7 @@ impl PowerManager for OsPowerManager {
         let method = match mode {
             SleepMode::Suspend => "Suspend",
             SleepMode::Hibernate => "Hibernate",
+            SleepMode::Shutdown => "PowerOff",
         };
 
         conn.call_method(
