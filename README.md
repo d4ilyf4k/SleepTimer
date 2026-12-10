@@ -6,6 +6,14 @@
 
 > **Motivation:** Born from a simple everyday need — falling asleep to videos without worrying about leaving your laptop or PC running all night. What started as a simple PowerShell script evolved into a native, zero-runtime cross-platform application.
 
+> **💡 Tip on Hibernate vs. Sleep:** If your power grid is unstable or you don't use a UPS, it is strongly recommended to **enable Hibernate** in your OS settings and use it overnight instead of regular Sleep. Unlike Sleep (which keeps RAM powered and loses unsaved work on a blackout), **Hibernate saves your entire session to disk and completely powers off the PC**, restoring all open apps and tabs when you turn it back on. *(If Hibernate is disabled in your OS, `SleepTimer` automatically hides the Hibernate button).*
+>
+> **How to enable Hibernate:**
+> * **Windows:** Open Terminal / CMD as Administrator and run:
+>   `powercfg /h on`
+> * **Linux (systemd):** Ensure you have a swap file or swap partition at least equal to your RAM size configured in `/etc/fstab` and `resume=` kernel parameter set. You can verify support via `systemctl hibernate` or `busctl call org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager CanHibernate`.
+> * **macOS:** Managed automatically by macOS (*Safe Sleep / Standby* mode dumps RAM to disk during sleep by default; no manual setup required).
+
 ---
 
 ## 1. Purpose and Scope
