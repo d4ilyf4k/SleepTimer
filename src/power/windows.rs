@@ -40,22 +40,131 @@ extern "system" {
 
 pub struct OsPowerManager;
 
-impl PowerManager for OsPowerManager {
-    fn execute(&self, mode: SleepMode) -> Result<(), String> {
-        let hibernate_flag: u8 = match mode {
-            SleepMode::Suspend => 0,
-            SleepMode::Hibernate => 1,
+#[repr(C)]
+struct Luid {
+    low_part: u32,
+    high_part: i32,
+}
+
+#[repr(C)]
+struct LuidAndAttributes {
+    luid: Luid,
+    attributes: u32,
+}
+
+#[repr(C)]
+struct TokenPrivileges {
+    privilege_count: u32,
+    privileges: [LuidAndAttributes; 1],
+}
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn GetCurrentProcess() -> isize;
+    fn CloseHandle(h_object: isize) -> i32;
+}
+
+#[link(name = "advapi32")]
+extern "system" {
+    fn OpenProcessToken(
+        process_handle: isize,
+        desired_access: u32,
+        token_handle: *mut isize,
+    ) -> i32;
+    fn LookupPrivilegeValueW(
+        lp_system_name: *const u16,
+        lp_name: *const u16,
+        lp_luid: *mut Luid,
+    ) -> i32;
+    fn AdjustTokenPrivileges(
+        token_handle: isize,
+        disable_all_privileges: i32,
+        new_state: *const TokenPrivileges,
+        buffer_length: u32,
+        previous_state: *mut TokenPrivileges,
+        return_length: *mut u32,
+    ) -> i32;
+}
+
+#[link(name = "user32")]
+extern "system" {
+    fn ExitWindowsEx(u_flags: u32, dw_reason: u32) -> i32;
+}
+
+fn enable_shutdown_privilege() -> Result<(), String> {
+    const TOKEN_ADJUST_PRIVILEGES: u32 = 0x0020;
+    const TOKEN_QUERY: u32 = 0x0008;
+    const SE_PRIVILEGE_ENABLED: u32 = 0x00000002;
+
+    unsafe {
+        let mut token: isize = 0;
+        if OpenProcessToken(
+            GetCurrentProcess(),
+            TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY,
+            &mut token,
+        ) == 0
+        {
+            return Err("OpenProcessToken failed".to_string());
+        }
+
+        let priv_name: Vec<u16> = "SeShutdownPrivilege\0".encode_utf16().collect();
+        let mut luid = Luid {
+            low_part: 0,
+            high_part: 0,
+        };
+        if LookupPrivilegeValueW(std::ptr::null(), priv_name.as_ptr(), &mut luid) == 0 {
+            CloseHandle(token);
+            return Err("LookupPrivilegeValueW failed".to_string());
+        }
+
+        let tp = TokenPrivileges {
+            privilege_count: 1,
+            privileges: [LuidAndAttributes {
+                luid,
+                attributes: SE_PRIVILEGE_ENABLED,
+            }],
         };
 
-        let result = unsafe { SetSuspendState(hibernate_flag, 0, 0) };
+        let ok =
+            AdjustTokenPrivileges(token, 0, &tp, 0, std::ptr::null_mut(), std::ptr::null_mut());
+        CloseHandle(token);
 
-        if result != 0 {
-            Ok(())
-        } else {
-            Err(
-                "WinAPI SetSuspendState вернул ошибку (проверь, включена ли гибернация)"
-                    .to_string(),
-            )
+        if ok == 0 {
+            return Err("AdjustTokenPrivileges failed".to_string());
+        }
+        Ok(())
+    }
+}
+
+impl PowerManager for OsPowerManager {
+    fn execute(&self, mode: SleepMode) -> Result<(), String> {
+        match mode {
+            SleepMode::Suspend => {
+                let result = unsafe { SetSuspendState(0, 0, 0) };
+                if result != 0 {
+                    Ok(())
+                } else {
+                    Err("WinAPI SetSuspendState (Suspend) failed".to_string())
+                }
+            }
+            SleepMode::Hibernate => {
+                let result = unsafe { SetSuspendState(1, 0, 0) };
+                if result != 0 {
+                    Ok(())
+                } else {
+                    Err("WinAPI SetSuspendState (Hibernate) failed".to_string())
+                }
+            }
+            SleepMode::Shutdown => {
+                enable_shutdown_privilege()?;
+                // 0x00000008 (EWX_POWEROFF) | 0x00000001 (EWX_SHUTDOWN)
+                let result = unsafe { ExitWindowsEx(0x00000008 | 0x00000001, 0) };
+                if result != 0 {
+                    Ok(())
+                } else {
+                    Err("WinAPI ExitWindowsEx (Shutdown) failed".to_string())
+                }
+            }
         }
     }
 

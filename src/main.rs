@@ -91,15 +91,17 @@ impl SleepApp {
 
     fn schedule(&mut self, minutes: u64, ctx: &egui::Context) {
         ipc::ensure_daemon_running();
-        let effective_mode = if self.hibernate_supported {
-            self.selected_mode
-        } else {
-            SleepMode::Suspend
-        };
+        let effective_mode =
+            if self.selected_mode == SleepMode::Hibernate && !self.hibernate_supported {
+                SleepMode::Suspend
+            } else {
+                self.selected_mode
+            };
 
         let mode_str = match effective_mode {
             SleepMode::Suspend => "SUSPEND",
             SleepMode::Hibernate => "HIBERNATE",
+            SleepMode::Shutdown => "SHUTDOWN",
         };
         let _ = ipc::send_command(&format!("SET {} {}", minutes * 60, mode_str));
         self.refresh_status(ctx);
@@ -122,6 +124,53 @@ impl SleepApp {
             }
         }
         self.last_poll = Instant::now();
+    }
+}
+
+/// Вычисляет локальное время (ЧЧ:ММ) через `offset_secs` секунд от текущего момента
+fn format_target_time(offset_secs: u64) -> String {
+    #[cfg(target_os = "windows")]
+    {
+        #[repr(C)]
+        struct SystemTime {
+            year: u16,
+            month: u16,
+            day_of_week: u16,
+            day: u16,
+            hour: u16,
+            minute: u16,
+            second: u16,
+            milliseconds: u16,
+        }
+
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetLocalTime(lp_system_time: *mut SystemTime);
+        }
+
+        let mut st = unsafe { std::mem::zeroed::<SystemTime>() };
+        unsafe { GetLocalTime(&mut st) };
+
+        let now_secs_today = (st.hour as u64) * 3600 + (st.minute as u64) * 60 + (st.second as u64);
+        let target_secs = (now_secs_today + offset_secs) % 86400;
+        let h = target_secs / 3600;
+        let m = (target_secs % 3600) / 60;
+        format!("{:02}:{:02}", h, m)
+    }
+
+    #[cfg(unix)]
+    {
+        let now_unix = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs() as libc::time_t;
+        let target_unix = now_unix + (offset_secs as libc::time_t);
+
+        unsafe {
+            let mut tm: libc::tm = std::mem::zeroed();
+            libc::localtime_r(&target_unix, &mut tm);
+            format!("{:02}:{:02}", tm.tm_hour, tm.tm_min)
+        }
     }
 }
 
@@ -337,6 +386,7 @@ impl eframe::App for SleepApp {
         let accent_color = match self.selected_mode {
             SleepMode::Suspend => Color32::from_rgb(76, 141, 245),
             SleepMode::Hibernate => Color32::from_rgb(168, 85, 247),
+            SleepMode::Shutdown => Color32::from_rgb(235, 87, 87),
         };
 
         egui::CentralPanel::default().show(ctx, |ui| {
@@ -404,12 +454,14 @@ impl eframe::App for SleepApp {
                                 if self.status.active {
                                     let mode_label = match self.status.mode {
                                         Some(SleepMode::Hibernate) => t.scheduled_hibernate,
+                                        Some(SleepMode::Shutdown) => t.scheduled_shutdown,
                                         _ => t.scheduled_suspend,
                                     };
                                     let timer_color = match self.status.mode {
                                         Some(SleepMode::Hibernate) => {
                                             Color32::from_rgb(168, 85, 247)
                                         }
+                                        Some(SleepMode::Shutdown) => Color32::from_rgb(235, 87, 87),
                                         _ => Color32::from_rgb(76, 141, 245),
                                     };
 
@@ -446,6 +498,18 @@ impl eframe::App for SleepApp {
                                                 .strong()
                                                 .color(Color32::WHITE),
                                         );
+
+                                        let target_clock =
+                                            format_target_time(self.status.remaining_secs);
+                                        ui.add_space(2.0);
+                                        ui.label(
+                                            RichText::new(format!(
+                                                "🕒 {} {}",
+                                                t.triggers_at, target_clock
+                                            ))
+                                            .size(13.0)
+                                            .color(Color32::from_rgb(175, 185, 205)),
+                                        );
                                     });
 
                                     ui.add_space(8.0);
@@ -474,37 +538,40 @@ impl eframe::App for SleepApp {
 
                         ui.add_space(14.0);
 
-                        if self.hibernate_supported {
-                            ui.label(
-                                RichText::new(t.power_mode)
-                                    .size(13.0)
-                                    .color(Color32::from_rgb(160, 170, 190)),
-                            );
-                            ui.add_space(4.0);
+                        ui.label(
+                            RichText::new(t.power_mode)
+                                .size(13.0)
+                                .color(Color32::from_rgb(160, 170, 190)),
+                        );
+                        ui.add_space(4.0);
 
-                            ui.columns(2, |cols| {
-                                let is_suspend = matches!(self.selected_mode, SleepMode::Suspend);
-                                let btn_suspend = egui::Button::new(
-                                    RichText::new(t.mode_sleep).size(14.0).color(if is_suspend {
-                                        Color32::WHITE
-                                    } else {
-                                        Color32::LIGHT_GRAY
-                                    }),
-                                )
-                                .fill(if is_suspend {
-                                    Color32::from_rgb(56, 116, 203)
+                        let col_count = if self.hibernate_supported { 3 } else { 2 };
+                        ui.columns(col_count, |cols| {
+                            // 1. Кнопка Сон (всегда первая колонка)
+                            let is_suspend = self.selected_mode == SleepMode::Suspend;
+                            let btn_suspend = egui::Button::new(
+                                RichText::new(t.mode_sleep).size(13.5).color(if is_suspend {
+                                    Color32::WHITE
                                 } else {
-                                    Color32::from_rgb(30, 34, 44)
-                                })
-                                .min_size(Vec2::new(cols[0].available_width(), 38.0));
+                                    Color32::LIGHT_GRAY
+                                }),
+                            )
+                            .fill(if is_suspend {
+                                Color32::from_rgb(56, 116, 203)
+                            } else {
+                                Color32::from_rgb(30, 34, 44)
+                            })
+                            .min_size(Vec2::new(cols[0].available_width(), 38.0));
 
-                                if cols[0].add(btn_suspend).clicked() {
-                                    self.selected_mode = SleepMode::Suspend;
-                                }
+                            if cols[0].add(btn_suspend).clicked() {
+                                self.selected_mode = SleepMode::Suspend;
+                            }
 
-                                let is_hib = matches!(self.selected_mode, SleepMode::Hibernate);
+                            // 2. Кнопка Гибернация (только если поддерживается ОС)
+                            let shutdown_col = if self.hibernate_supported {
+                                let is_hib = self.selected_mode == SleepMode::Hibernate;
                                 let btn_hib = egui::Button::new(
-                                    RichText::new(t.mode_hibernate).size(14.0).color(if is_hib {
+                                    RichText::new(t.mode_hibernate).size(13.5).color(if is_hib {
                                         Color32::WHITE
                                     } else {
                                         Color32::LIGHT_GRAY
@@ -520,10 +587,33 @@ impl eframe::App for SleepApp {
                                 if cols[1].add(btn_hib).clicked() {
                                     self.selected_mode = SleepMode::Hibernate;
                                 }
-                            });
+                                2
+                            } else {
+                                1
+                            };
 
-                            ui.add_space(14.0);
-                        }
+                            // 3. Кнопка Выключение (всегда последняя колонка)
+                            let is_shut = self.selected_mode == SleepMode::Shutdown;
+                            let btn_shut = egui::Button::new(
+                                RichText::new(t.mode_shutdown).size(13.5).color(if is_shut {
+                                    Color32::WHITE
+                                } else {
+                                    Color32::LIGHT_GRAY
+                                }),
+                            )
+                            .fill(if is_shut {
+                                Color32::from_rgb(205, 65, 65)
+                            } else {
+                                Color32::from_rgb(30, 34, 44)
+                            })
+                            .min_size(Vec2::new(cols[shutdown_col].available_width(), 38.0));
+
+                            if cols[shutdown_col].add(btn_shut).clicked() {
+                                self.selected_mode = SleepMode::Shutdown;
+                            }
+                        });
+
+                        ui.add_space(14.0);
 
                         ui.label(
                             RichText::new(t.quick_start)

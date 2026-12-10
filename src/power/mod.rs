@@ -1,7 +1,8 @@
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SleepMode {
     Suspend,
     Hibernate,
+    Shutdown,
 }
 
 pub trait PowerManager {
