@@ -1,26 +1,40 @@
-use crate::ipc;
 use std::env;
 use std::fs;
 use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::thread;
 use std::time::Duration;
 
 const REPO_API_LATEST: &str = "https://api.github.com/repos/d4ilyf4k/SleepTimer/releases/latest";
 const REPO_RELEASES_DL: &str = "https://github.com/d4ilyf4k/SleepTimer/releases/download";
 
-/// Удаляет временный .old файл, оставшийся после предыдущего обновления на Windows
+/// Удаляет временные .old файлы, оставшиеся после обновления на Windows
 pub fn cleanup_old_binary() {
     if let Ok(exe) = env::current_exe() {
-        let mut old_path = exe.as_os_str().to_os_string();
-        old_path.push(".old");
-        let old = PathBuf::from(old_path);
-        if old.exists() {
-            let _ = fs::remove_file(old);
+        if let Some(dir) = exe.parent() {
+            let dir_clone = dir.to_path_buf();
+            std::thread::spawn(move || {
+                for _ in 0..6 {
+                    if let Ok(entries) = fs::read_dir(&dir_clone) {
+                        for entry in entries.flatten() {
+                            let path = entry.path();
+                            if path
+                                .file_name()
+                                .and_then(|n| n.to_str())
+                                .map(|n| n.starts_with("SleepTimer") && n.ends_with(".old"))
+                                .unwrap_or(false)
+                            {
+                                let _ = fs::remove_file(path);
+                            }
+                        }
+                    }
+                    std::thread::sleep(Duration::from_millis(300));
+                }
+            });
         }
     }
 }
+
 
 fn parse_semver(tag: &str) -> Option<(u32, u32, u32)> {
     let clean = tag.trim().trim_start_matches(['v', 'V']);
@@ -102,7 +116,6 @@ fn extract_binary_from_archive(
                 .map_err(|e| format!("Zip entry error: {e}"))?;
             let name = file.name().replace('\\', "/");
 
-            // Ищем SleepTimer.exe (Windows) или SleepTimer.app/Contents/MacOS/SleepTimer (macOS)
             if name.ends_with("SleepTimer.exe") || name.ends_with("/Contents/MacOS/SleepTimer") {
                 let mut out = fs::File::create(dest_file)
                     .map_err(|e| format!("Failed to create temp binary: {e}"))?;
@@ -141,8 +154,30 @@ fn extract_binary_from_archive(
     }
 }
 
-/// Скачивает релиз `tag`, останавливает демон, заменяет бинарник и перезапускает программу
+fn log_step(dir: &Path, msg: &str) {
+    use std::io::Write;
+    if let Ok(mut f) = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join("update_error.log"))
+    {
+        let _ = writeln!(f, "{msg}");
+    }
+}
+
 pub fn download_and_install(tag: &str) -> Result<(), String> {
+    let res = download_and_install_inner(tag);
+    if let Err(ref err) = res {
+        if let Ok(exe) = env::current_exe() {
+            if let Some(dir) = exe.parent() {
+                let _ = fs::write(dir.join("update_error.log"), err);
+            }
+        }
+    }
+    res
+}
+
+fn download_and_install_inner(tag: &str) -> Result<(), String> {
     let asset = platform_asset_name()?;
     let url = format!("{}/{}/{}", REPO_RELEASES_DL, tag, asset);
 
@@ -173,55 +208,27 @@ pub fn download_and_install(tag: &str) -> Result<(), String> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::process::CommandExt;
+
         let mut perms = fs::metadata(&staged_exe)
             .map_err(|e| e.to_string())?
             .permissions();
         perms.set_mode(0o755);
         fs::set_permissions(&staged_exe, perms).map_err(|e| e.to_string())?;
-    }
 
-    // Останавливаем старый фоновый демон, чтобы он освободил сокет и трей
-    let _ = ipc::send_command("QUIT");
-    thread::sleep(Duration::from_millis(500));
+        let _ = crate::ipc::send_command("QUIT");
+        std::thread::sleep(Duration::from_millis(250));
 
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x08000000;
-        const DETACHED_PROCESS: u32 = 0x00000008;
-
-        // Передаём эстафету скрытому cmd.exe: он ждёт 1 сек полного выхода текущего .exe,
-        // перезаписывает файл из .new и сразу запускает обновлённый SleepTimer.exe
-        let script = format!(
-            "ping 127.0.0.1 -n 2 > nul & move /Y \"{}\" \"{}\" > nul & start \"\" \"{}\"",
-            staged_exe.display(),
-            current_exe.display(),
-            current_exe.display()
-        );
-
-        Command::new("cmd")
-            .args(["/C", &script])
-            .creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|e| format!("Failed to spawn updater helper: {e}"))?;
-
-        std::process::exit(0);
-    }
-
-    #[cfg(unix)]
-    {
         fs::rename(&staged_exe, &current_exe)
             .map_err(|e| format!("Failed to replace binary: {e}"))?;
+
+        let _ = fs::remove_file(parent_dir.join("update_error.log"));
 
         let mut cmd = Command::new(&current_exe);
         cmd.stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
 
-        use std::os::unix::process::CommandExt;
         unsafe {
             cmd.pre_exec(|| {
                 libc::setsid();
@@ -233,5 +240,49 @@ pub fn download_and_install(tag: &str) -> Result<(), String> {
             .map_err(|e| format!("Failed to restart updated app: {e}"))?;
 
         std::process::exit(0);
+    }
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x00000200;
+
+        let mut zone_os = staged_exe.as_os_str().to_os_string();
+        zone_os.push(":Zone.Identifier");
+        let _ = fs::remove_file(PathBuf::from(zone_os));
+
+        let mut old_os = current_exe.as_os_str().to_os_string();
+        old_os.push(".old");
+        let old_exe = PathBuf::from(old_os);
+        let _ = fs::remove_file(&old_exe);
+
+        if let Err(e) = fs::rename(&current_exe, &old_exe) {
+            log_step(parent_dir, &format!("Rename current failed: {e}"));
+            return Err(format!("Rename current failed: {e}"));
+        }
+
+        if let Err(e) = fs::rename(&staged_exe, &current_exe) {
+            log_step(parent_dir, &format!("Rename .new failed: {e}"));
+            let _ = fs::rename(&old_exe, &current_exe);
+            return Err(format!("Rename .new failed: {e}"));
+        }
+
+        match Command::new(&current_exe)
+            .arg("--updated")
+            .creation_flags(CREATE_NEW_PROCESS_GROUP)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+        {
+            Ok(_) => {
+                let _ = fs::remove_file(parent_dir.join("update_error.log"));
+                std::process::exit(0);
+            }
+            Err(e) => {
+                log_step(parent_dir, &format!("Spawn failed: {e}"));
+                return Err(format!("Spawn failed: {e}"));
+            }
+        }
     }
 }

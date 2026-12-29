@@ -6,6 +6,7 @@ use interprocess::local_socket::{
 };
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -23,7 +24,7 @@ pub struct DaemonStatus {
 #[derive(Clone)]
 struct TimerTask {
     start_time: Instant,
-    target_time: Option<Instant>, // None = режим ожидания конца видео
+    target_time: Option<Instant>,
     mode: SleepMode,
     wait_media_end: bool,
     media_was_playing: bool,
@@ -51,6 +52,7 @@ pub fn send_command(cmd: &str) -> Result<String, String> {
         .get_mut()
         .write_all(format!("{}\n", cmd).as_bytes())
         .map_err(|e| format!("Socket write error: {e}"))?;
+    let _ = reader.get_mut().flush();
 
     let mut response = String::new();
     reader
@@ -89,8 +91,8 @@ pub fn ensure_daemon_running() {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        const DETACHED_PROCESS: u32 = 0x00000008;
-        cmd.creation_flags(DETACHED_PROCESS);
+        const DETACHED_FLAGS: u32 = 0x00000008 | 0x00000200;
+        cmd.creation_flags(DETACHED_FLAGS);
     }
 
     let _ = cmd.spawn();
@@ -149,6 +151,7 @@ pub fn run_daemon() {
     let active_task: Arc<Mutex<Option<TimerTask>>> = Arc::new(Mutex::new(None));
     let last_error: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
     let config_state: Arc<Mutex<AppConfig>> = Arc::new(Mutex::new(loaded_cfg.clone()));
+    let should_quit = Arc::new(AtomicBool::new(false));
 
     let init_t = tr(loaded_cfg.lang);
     let tray_menu = tray_icon::menu::Menu::new();
@@ -175,6 +178,7 @@ pub fn run_daemon() {
         });
 
     let menu_task = Arc::clone(&active_task);
+    let menu_quit = Arc::clone(&should_quit);
     thread::spawn(move || {
         while let Ok(event) = tray_icon::menu::MenuEvent::receiver().recv() {
             if event.id == open_id {
@@ -184,14 +188,13 @@ pub fn run_daemon() {
             } else if event.id == cancel_id {
                 *menu_task.lock().unwrap() = None;
             } else if event.id == quit_id {
-                #[cfg(unix)]
-                let _ = std::fs::remove_file("/tmp/sleep_util_ipc.sock");
-                std::process::exit(0);
+                menu_quit.store(true, Ordering::SeqCst);
+                break;
             }
         }
     });
 
-    // Плавный фоновый таймер с шагом 200 мс
+    // Фоновый воркер таймера и отслеживания медиасессий
     let worker_task = Arc::clone(&active_task);
     let worker_error = Arc::clone(&last_error);
     let worker_cfg = Arc::clone(&config_state);
@@ -209,20 +212,17 @@ pub fn run_daemon() {
                 let mut guard = worker_task.lock().unwrap();
                 if let Some(ref mut task) = *guard {
                     if task.wait_media_end {
-                        // Опрашиваем медиасессии ОС раз в 800 мс
                         if last_media_poll.elapsed() >= Duration::from_millis(800) {
                             last_media_poll = Instant::now();
                             let active_media = crate::media::get_active_media();
 
                             if active_media.is_some() {
                                 if task.media_stopped_since.is_some() {
-                                    // Видео уже заканчивалось, а теперь включилась следующая серия — ставим её на паузу
                                     need_pause_autoplay = true;
                                 } else {
                                     task.media_was_playing = true;
                                 }
                             } else if task.media_was_playing {
-                                // Серия доиграла до конца (перешла из Playing в Paused/Stopped)
                                 let stopped_at =
                                     task.media_stopped_since.get_or_insert_with(Instant::now);
                                 if stopped_at.elapsed() >= Duration::from_secs(10) {
@@ -263,6 +263,7 @@ pub fn run_daemon() {
     let ipc_task = Arc::clone(&active_task);
     let ipc_error = Arc::clone(&last_error);
     let ipc_cfg = Arc::clone(&config_state);
+    let ipc_quit = Arc::clone(&should_quit);
     thread::spawn(move || {
         let listener = ListenerOptions::new()
             .name(socket_name())
@@ -384,10 +385,8 @@ pub fn run_daemon() {
                 }
                 ["GET_CUSTOM"] => ipc_cfg.lock().unwrap().custom_minutes.to_string(),
                 ["QUIT"] => {
-                    let _ = reader.get_mut().write_all(b"BYE\n");
-                    #[cfg(unix)]
-                    let _ = std::fs::remove_file("/tmp/sleep_util_ipc.sock");
-                    std::process::exit(0);
+                    ipc_quit.store(true, Ordering::SeqCst);
+                    "BYE".to_string()
                 }
                 _ => "ERR|UNKNOWN_CMD".to_string(),
             };
@@ -395,6 +394,7 @@ pub fn run_daemon() {
             let _ = reader
                 .get_mut()
                 .write_all(format!("{}\n", response).as_bytes());
+            let _ = reader.get_mut().flush();
         }
     });
 
@@ -403,6 +403,13 @@ pub fn run_daemon() {
 
     loop {
         crate::power::pump_platform_events();
+
+        if should_quit.load(Ordering::SeqCst) {
+            drop(tray_icon);
+            #[cfg(unix)]
+            let _ = std::fs::remove_file("/tmp/sleep_util_ipc.sock");
+            std::process::exit(0);
+        }
 
         if last_tooltip_update.elapsed() >= Duration::from_millis(250) {
             let lang = config_state.lock().unwrap().lang;

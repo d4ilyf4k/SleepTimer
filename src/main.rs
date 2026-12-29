@@ -440,21 +440,30 @@ impl eframe::App for SleepApp {
 
                         // Заголовок + версия + выбор языка
                         ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 6.0;
-                            ui.label(
+                            let title_resp = ui.label(
                                 RichText::new(t.app_title)
                                     .size(19.0)
                                     .strong()
                                     .color(Color32::WHITE),
                             );
-                            ui.vertical(|ui| {
-                                ui.add_space(8.0);
-                                ui.label(
-                                    RichText::new(format!("v{}", env!("CARGO_PKG_VERSION")))
-                                        .size(11.5)
-                                        .color(Color32::from_rgb(130, 140, 160)),
-                                );
-                            });
+
+                            let ver_text = format!("v{}", env!("CARGO_PKG_VERSION"));
+                            let ver_font = egui::FontId::proportional(11.5);
+                            let ver_galley = ui.painter().layout_no_wrap(
+                                ver_text,
+                                ver_font,
+                                Color32::from_rgb(130, 140, 160),
+                            );
+
+                            let ver_pos = egui::pos2(
+                                title_resp.rect.right() + 6.0,
+                                title_resp.rect.bottom() - ver_galley.size().y - 2.0,
+                            );
+                            ui.painter().galley(
+                                ver_pos,
+                                ver_galley,
+                                Color32::from_rgb(130, 140, 160),
+                            );
 
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 egui::ComboBox::from_id_salt("lang_selector")
@@ -916,7 +925,12 @@ impl eframe::App for SleepApp {
 }
 
 fn main() -> eframe::Result<()> {
+    if std::env::args().any(|a| a == "--updated") {
+        let _ = ipc::send_command("QUIT");
+        std::thread::sleep(std::time::Duration::from_millis(350));
+    }
     updater::cleanup_old_binary();
+
     if std::env::args().any(|arg| arg == "--daemon") {
         ipc::run_daemon();
         return Ok(());
