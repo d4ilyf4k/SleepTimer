@@ -182,38 +182,45 @@ pub fn download_and_install(tag: &str) -> Result<(), String> {
 
     // Останавливаем старый фоновый демон, чтобы он освободил сокет и трей
     let _ = ipc::send_command("QUIT");
-    thread::sleep(Duration::from_millis(250));
+    thread::sleep(Duration::from_millis(500));
 
-    // Горячая подмена исполняемого файла
     #[cfg(windows)]
     {
-        let mut old_os = current_exe.as_os_str().to_os_string();
-        old_os.push(".old");
-        let old_exe = PathBuf::from(old_os);
-        let _ = fs::remove_file(&old_exe);
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        const DETACHED_PROCESS: u32 = 0x00000008;
 
-        fs::rename(&current_exe, &old_exe)
-            .map_err(|e| format!("Failed to rename running exe: {e}"))?;
-        if let Err(e) = fs::rename(&staged_exe, &current_exe) {
-            let _ = fs::rename(&old_exe, &current_exe);
-            return Err(format!("Failed to place new exe: {e}"));
-        }
+        // Передаём эстафету скрытому cmd.exe: он ждёт 1 сек полного выхода текущего .exe,
+        // перезаписывает файл из .new и сразу запускает обновлённый SleepTimer.exe
+        let script = format!(
+            "ping 127.0.0.1 -n 2 > nul & move /Y \"{}\" \"{}\" > nul & start \"\" \"{}\"",
+            staged_exe.display(),
+            current_exe.display(),
+            current_exe.display()
+        );
+
+        Command::new("cmd")
+            .args(["/C", &script])
+            .creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("Failed to spawn updater helper: {e}"))?;
+
+        std::process::exit(0);
     }
 
     #[cfg(unix)]
     {
         fs::rename(&staged_exe, &current_exe)
             .map_err(|e| format!("Failed to replace binary: {e}"))?;
-    }
 
-    // Запускаем обновлённый бинарник (он сам поднимет новый демон и откроет окно)
-    let mut cmd = Command::new(&current_exe);
-    cmd.stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
+        let mut cmd = Command::new(&current_exe);
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
 
-    #[cfg(unix)]
-    {
         use std::os::unix::process::CommandExt;
         unsafe {
             cmd.pre_exec(|| {
@@ -221,17 +228,10 @@ pub fn download_and_install(tag: &str) -> Result<(), String> {
                 Ok(())
             });
         }
+
+        cmd.spawn()
+            .map_err(|e| format!("Failed to restart updated app: {e}"))?;
+
+        std::process::exit(0);
     }
-
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const DETACHED_PROCESS: u32 = 0x00000008;
-        cmd.creation_flags(DETACHED_PROCESS);
-    }
-
-    cmd.spawn()
-        .map_err(|e| format!("Failed to restart updated app: {e}"))?;
-
-    std::process::exit(0);
 }

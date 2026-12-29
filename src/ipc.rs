@@ -10,19 +10,24 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct DaemonStatus {
     pub active: bool,
     pub mode: Option<SleepMode>,
     pub remaining_secs: u64,
     pub total_secs: u64,
+    pub wait_media_end: bool,
     pub last_error: Option<String>,
 }
 
+#[derive(Clone)]
 struct TimerTask {
     start_time: Instant,
-    target_time: Instant,
+    target_time: Option<Instant>, // None = режим ожидания конца видео
     mode: SleepMode,
+    wait_media_end: bool,
+    media_was_playing: bool,
+    media_stopped_since: Option<Instant>,
 }
 
 fn socket_name() -> interprocess::local_socket::Name<'static> {
@@ -108,13 +113,14 @@ pub fn get_status() -> Result<DaemonStatus, String> {
             mode: None,
             remaining_secs: 0,
             total_secs: 0,
+            wait_media_end: false,
             last_error: if err.is_empty() {
                 None
             } else {
                 Some(err.to_string())
             },
         }),
-        ["ACTIVE", mode_str, rem_str, total_str] => {
+        ["ACTIVE", mode_str, rem_str, total_str, wait_str] => {
             let mode = match *mode_str {
                 "HIBERNATE" => Some(SleepMode::Hibernate),
                 "SHUTDOWN" => Some(SleepMode::Shutdown),
@@ -125,6 +131,7 @@ pub fn get_status() -> Result<DaemonStatus, String> {
                 mode,
                 remaining_secs: rem_str.parse().unwrap_or(0),
                 total_secs: total_str.parse().unwrap_or(1),
+                wait_media_end: *wait_str == "1",
                 last_error: None,
             })
         }
@@ -187,22 +194,66 @@ pub fn run_daemon() {
     // Плавный фоновый таймер с шагом 200 мс
     let worker_task = Arc::clone(&active_task);
     let worker_error = Arc::clone(&last_error);
+    let worker_cfg = Arc::clone(&config_state);
     thread::spawn(move || {
         let power_mgr = OsPowerManager;
+        let mut last_media_poll = Instant::now() - Duration::from_secs(5);
+
         loop {
             thread::sleep(Duration::from_millis(200));
 
-            let mut guard = worker_task.lock().unwrap();
-            if let Some(ref task) = *guard {
-                if Instant::now() >= task.target_time {
-                    let mode = task.mode;
-                    *guard = None;
-                    drop(guard);
+            let mut should_trigger: Option<SleepMode> = None;
+            let mut need_pause_autoplay = false;
 
-                    if let Err(e) = power_mgr.execute(mode) {
-                        if let Ok(mut err_guard) = worker_error.lock() {
-                            *err_guard = Some(e);
+            {
+                let mut guard = worker_task.lock().unwrap();
+                if let Some(ref mut task) = *guard {
+                    if task.wait_media_end {
+                        // Опрашиваем медиасессии ОС раз в 800 мс
+                        if last_media_poll.elapsed() >= Duration::from_millis(800) {
+                            last_media_poll = Instant::now();
+                            let active_media = crate::media::get_active_media();
+
+                            if active_media.is_some() {
+                                if task.media_stopped_since.is_some() {
+                                    // Видео уже заканчивалось, а теперь включилась следующая серия — ставим её на паузу
+                                    need_pause_autoplay = true;
+                                } else {
+                                    task.media_was_playing = true;
+                                }
+                            } else if task.media_was_playing {
+                                // Серия доиграла до конца (перешла из Playing в Paused/Stopped)
+                                let stopped_at =
+                                    task.media_stopped_since.get_or_insert_with(Instant::now);
+                                if stopped_at.elapsed() >= Duration::from_secs(10) {
+                                    should_trigger = Some(task.mode);
+                                    *guard = None;
+                                }
+                            }
                         }
+                    } else if let Some(target) = task.target_time {
+                        if Instant::now() >= target {
+                            should_trigger = Some(task.mode);
+                            *guard = None;
+                        }
+                    }
+                }
+            }
+
+            if need_pause_autoplay {
+                crate::media::pause_all_media();
+            }
+
+            if let Some(mode) = should_trigger {
+                let pause_on_sleep = worker_cfg.lock().unwrap().pause_media;
+                if pause_on_sleep {
+                    crate::media::pause_all_media();
+                    thread::sleep(Duration::from_millis(250));
+                }
+
+                if let Err(e) = power_mgr.execute(mode) {
+                    if let Ok(mut err_guard) = worker_error.lock() {
+                        *err_guard = Some(e);
                     }
                 }
             }
@@ -228,6 +279,30 @@ pub fn run_daemon() {
             let parts: Vec<&str> = line.trim().split_whitespace().collect();
             let response = match parts.as_slice() {
                 ["PING"] => "PONG".to_string(),
+                ["START_MEDIA_END", mode_str] => {
+                    let mode = match *mode_str {
+                        "HIBERNATE" => SleepMode::Hibernate,
+                        "SHUTDOWN" => SleepMode::Shutdown,
+                        _ => SleepMode::Suspend,
+                    };
+                    *ipc_error.lock().unwrap() = None;
+                    let playing_now = crate::media::get_active_media().is_some();
+                    *ipc_task.lock().unwrap() = Some(TimerTask {
+                        start_time: Instant::now(),
+                        target_time: None,
+                        mode,
+                        wait_media_end: true,
+                        media_was_playing: playing_now,
+                        media_stopped_since: None,
+                    });
+                    "OK".to_string()
+                }
+                ["SET_PAUSE_MEDIA", val] => {
+                    let mut cfg = ipc_cfg.lock().unwrap();
+                    cfg.pause_media = *val == "1";
+                    cfg.save();
+                    "OK".to_string()
+                }
                 ["SET", secs_str, mode_str] => {
                     if let Ok(secs) = secs_str.parse::<u64>() {
                         let mode = match *mode_str {
@@ -239,8 +314,11 @@ pub fn run_daemon() {
                         let now = Instant::now();
                         *ipc_task.lock().unwrap() = Some(TimerTask {
                             start_time: now,
-                            target_time: now + Duration::from_secs(secs),
+                            target_time: Some(now + Duration::from_secs(secs)),
                             mode,
+                            wait_media_end: false,
+                            media_was_playing: false,
+                            media_stopped_since: None,
                         });
                         "OK".to_string()
                     } else {
@@ -255,17 +333,21 @@ pub fn run_daemon() {
                     let guard = ipc_task.lock().unwrap();
                     if let Some(ref task) = *guard {
                         let now = Instant::now();
-                        let rem = task.target_time.saturating_duration_since(now).as_secs();
+                        let rem = task
+                            .target_time
+                            .map(|t| t.saturating_duration_since(now).as_secs())
+                            .unwrap_or(0);
                         let total = task
                             .target_time
-                            .saturating_duration_since(task.start_time)
-                            .as_secs();
+                            .map(|t| t.saturating_duration_since(task.start_time).as_secs())
+                            .unwrap_or(0);
                         let m = match task.mode {
                             SleepMode::Suspend => "SUSPEND",
                             SleepMode::Hibernate => "HIBERNATE",
                             SleepMode::Shutdown => "SHUTDOWN",
                         };
-                        format!("ACTIVE|{}|{}|{}", m, rem, total)
+                        let wait_flag = if task.wait_media_end { "1" } else { "0" };
+                        format!("ACTIVE|{}|{}|{}|{}", m, rem, total, wait_flag)
                     } else {
                         let err = ipc_error.lock().unwrap().clone().unwrap_or_default();
                         format!("IDLE|{}", err)
@@ -337,18 +419,24 @@ pub fn run_daemon() {
                 let tooltip = {
                     let guard = active_task.lock().unwrap();
                     if let Some(ref task) = *guard {
-                        let rem = task.target_time.saturating_duration_since(Instant::now());
-                        let m_name = match task.mode {
-                            SleepMode::Hibernate => t.tray_hib_in,
-                            SleepMode::Shutdown => t.tray_shutdown_in,
-                            SleepMode::Suspend => t.tray_sleep_in,
-                        };
-                        format!(
-                            "Sleep Timer: {} {:02}:{:02}",
-                            m_name,
-                            rem.as_secs() / 60,
-                            rem.as_secs() % 60
-                        )
+                        if task.wait_media_end {
+                            format!("Sleep Timer: {}", t.waiting_video_end)
+                        } else if let Some(target) = task.target_time {
+                            let rem = target.saturating_duration_since(Instant::now());
+                            let m_name = match task.mode {
+                                SleepMode::Hibernate => t.tray_hib_in,
+                                SleepMode::Shutdown => t.tray_shutdown_in,
+                                SleepMode::Suspend => t.tray_sleep_in,
+                            };
+                            format!(
+                                "Sleep Timer: {} {:02}:{:02}",
+                                m_name,
+                                rem.as_secs() / 60,
+                                rem.as_secs() % 60
+                            )
+                        } else {
+                            t.tray_idle.to_string()
+                        }
                     } else {
                         t.tray_idle.to_string()
                     }

@@ -6,6 +6,7 @@ mod i18n;
 mod ipc;
 mod power;
 mod updater;
+mod media;
 
 use config::AppConfig;
 use eframe::egui::{
@@ -43,6 +44,7 @@ struct SleepApp {
     update_check_rx: Option<Receiver<Option<String>>>,
     update_install_rx: Option<Receiver<Result<(), String>>>,
     is_updating: bool,
+    pause_media: bool,
 }
 
 impl SleepApp {
@@ -82,6 +84,7 @@ impl SleepApp {
             mode: None,
             remaining_secs: 0,
             total_secs: 0,
+            wait_media_end: false,
             last_error: None,
         });
 
@@ -101,6 +104,7 @@ impl SleepApp {
             update_check_rx: Some(rx),
             update_install_rx: None,
             is_updating: false,
+            pause_media: local_cfg.pause_media,
         }
     }
 
@@ -434,40 +438,46 @@ impl eframe::App for SleepApp {
                     .show(ui, |ui| {
                         ui.add_space(6.0);
 
-                        // Заголовок + выбор языка
+                        // Заголовок + версия + выбор языка
                         ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
                             ui.label(
                                 RichText::new(t.app_title)
                                     .size(19.0)
                                     .strong()
                                     .color(Color32::WHITE),
                             );
+                            ui.vertical(|ui| {
+                                ui.add_space(8.0);
+                                ui.label(
+                                    RichText::new(format!("v{}", env!("CARGO_PKG_VERSION")))
+                                        .size(11.5)
+                                        .color(Color32::from_rgb(130, 140, 160)),
+                                );
+                            });
 
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    egui::ComboBox::from_id_salt("lang_selector")
-                                        .width(105.0)
-                                        .selected_text(self.lang.native_name())
-                                        .show_ui(ui, |ui| {
-                                            for &item_lang in &Lang::ALL {
-                                                if ui
-                                                    .selectable_value(
-                                                        &mut self.lang,
-                                                        item_lang,
-                                                        item_lang.native_name(),
-                                                    )
-                                                    .clicked()
-                                                {
-                                                    let _ = ipc::send_command(&format!(
-                                                        "SET_LANG {}",
-                                                        self.lang.code()
-                                                    ));
-                                                }
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                egui::ComboBox::from_id_salt("lang_selector")
+                                    .width(105.0)
+                                    .selected_text(self.lang.native_name())
+                                    .show_ui(ui, |ui| {
+                                        for &item_lang in &Lang::ALL {
+                                            if ui
+                                                .selectable_value(
+                                                    &mut self.lang,
+                                                    item_lang,
+                                                    item_lang.native_name(),
+                                                )
+                                                .clicked()
+                                            {
+                                                let _ = ipc::send_command(&format!(
+                                                    "SET_LANG {}",
+                                                    self.lang.code()
+                                                ));
                                             }
-                                        });
-                                },
-                            );
+                                        }
+                                    });
+                            });
                         });
 
                         ui.add_space(10.0);
@@ -547,63 +557,91 @@ impl eframe::App for SleepApp {
                                         Some(SleepMode::Hibernate) => {
                                             Color32::from_rgb(168, 85, 247)
                                         }
-                                        Some(SleepMode::Shutdown) => Color32::from_rgb(235, 87, 87),
+                                        Some(SleepMode::Shutdown) => {
+                                            Color32::from_rgb(235, 87, 87)
+                                        }
                                         _ => Color32::from_rgb(76, 141, 245),
                                     };
 
-                                    let progress = if self.status.total_secs > 0 {
-                                        1.0 - (self.status.remaining_secs as f32
-                                            / self.status.total_secs as f32)
-                                            .clamp(0.0, 1.0)
+                                    if self.status.wait_media_end {
+                                        ui.vertical_centered(|ui| {
+                                            ui.add_space(6.0);
+                                            ui.label(
+                                                RichText::new(mode_label)
+                                                    .size(13.0)
+                                                    .color(timer_color)
+                                                    .strong(),
+                                            );
+                                            ui.add_space(6.0);
+                                            ui.label(
+                                                RichText::new(t.waiting_video_end)
+                                                    .size(20.0)
+                                                    .strong()
+                                                    .color(Color32::WHITE),
+                                            );
+                                            ui.add_space(4.0);
+                                            ui.label(
+                                                RichText::new(t.waiting_video_hint)
+                                                    .size(12.5)
+                                                    .color(Color32::from_rgb(175, 185, 205)),
+                                            );
+                                            ui.add_space(6.0);
+                                        });
                                     } else {
-                                        1.0
-                                    };
-
-                                    ui.vertical_centered(|ui| {
-                                        ui.label(
-                                            RichText::new(mode_label)
-                                                .size(13.0)
-                                                .color(timer_color)
-                                                .strong(),
-                                        );
-                                        ui.add_space(4.0);
-
-                                        let hours = self.status.remaining_secs / 3600;
-                                        let mins = (self.status.remaining_secs % 3600) / 60;
-                                        let secs = self.status.remaining_secs % 60;
-
-                                        let time_str = if hours > 0 {
-                                            format!("{:02}:{:02}:{:02}", hours, mins, secs)
+                                        let progress = if self.status.total_secs > 0 {
+                                            1.0 - (self.status.remaining_secs as f32
+                                                / self.status.total_secs as f32)
+                                                .clamp(0.0, 1.0)
                                         } else {
-                                            format!("{:02}:{:02}", mins, secs)
+                                            1.0
                                         };
 
-                                        ui.label(
-                                            RichText::new(time_str)
-                                                .size(36.0)
-                                                .strong()
-                                                .color(Color32::WHITE),
-                                        );
+                                        ui.vertical_centered(|ui| {
+                                            ui.label(
+                                                RichText::new(mode_label)
+                                                    .size(13.0)
+                                                    .color(timer_color)
+                                                    .strong(),
+                                            );
+                                            ui.add_space(4.0);
 
-                                        let target_clock =
-                                            format_target_time(self.status.remaining_secs);
-                                        ui.add_space(2.0);
-                                        ui.label(
-                                            RichText::new(format!(
-                                                "{} {}",
-                                                t.triggers_at, target_clock
-                                            ))
-                                            .size(13.0)
-                                            .color(Color32::from_rgb(175, 185, 205)),
-                                        );
-                                    });
+                                            let hours = self.status.remaining_secs / 3600;
+                                            let mins = (self.status.remaining_secs % 3600) / 60;
+                                            let secs = self.status.remaining_secs % 60;
 
-                                    ui.add_space(8.0);
-                                    ui.add(
-                                        egui::ProgressBar::new(progress)
-                                            .fill(timer_color)
-                                            .desired_height(6.0),
-                                    );
+                                            let time_str = if hours > 0 {
+                                                format!("{:02}:{:02}:{:02}", hours, mins, secs)
+                                            } else {
+                                                format!("{:02}:{:02}", mins, secs)
+                                            };
+
+                                            ui.label(
+                                                RichText::new(time_str)
+                                                    .size(36.0)
+                                                    .strong()
+                                                    .color(Color32::WHITE),
+                                            );
+
+                                            let target_clock =
+                                                format_target_time(self.status.remaining_secs);
+                                            ui.add_space(2.0);
+                                            ui.label(
+                                                RichText::new(format!(
+                                                    "{} {}",
+                                                    t.triggers_at, target_clock
+                                                ))
+                                                .size(13.0)
+                                                .color(Color32::from_rgb(175, 185, 205)),
+                                            );
+                                        });
+
+                                        ui.add_space(8.0);
+                                        ui.add(
+                                            egui::ProgressBar::new(progress)
+                                                .fill(timer_color)
+                                                .desired_height(6.0),
+                                        );
+                                    }
                                 } else {
                                     ui.vertical_centered(|ui| {
                                         ui.add_space(12.0);
@@ -719,6 +757,26 @@ impl eframe::App for SleepApp {
                             }
                         });
 
+                        ui.add_space(6.0);
+                        let after_vid_btn = egui::Button::new(
+                            RichText::new(t.after_video_btn)
+                                .size(13.5)
+                                .color(Color32::WHITE),
+                        )
+                        .fill(Color32::from_rgb(34, 42, 56))
+                        .stroke(Stroke::new(1.0_f32, Color32::from_rgb(56, 72, 98)))
+                        .min_size(Vec2::new(ui.available_width(), 36.0));
+
+                        if ui.add(after_vid_btn).clicked() {
+                            let mode_str = match self.selected_mode {
+                                SleepMode::Hibernate => "HIBERNATE",
+                                SleepMode::Shutdown => "SHUTDOWN",
+                                SleepMode::Suspend => "SUSPEND",
+                            };
+                            let _ = ipc::send_command(&format!("START_MEDIA_END {}", mode_str));
+                            self.refresh_status(ctx);
+                        }
+                                                
                         ui.add_space(14.0);
 
                         // Своё время
@@ -794,6 +852,18 @@ impl eframe::App for SleepApp {
                                 self.status.last_error = Some(e);
                                 self.autostart_enabled = autostart::is_enabled();
                             }
+                        }
+
+                        ui.add_space(4.0);
+                        if ui
+                            .checkbox(&mut self.pause_media, t.pause_media_label)
+                            .changed()
+                        {
+                            let _ = ipc::send_command(if self.pause_media {
+                                "SET_PAUSE_MEDIA 1"
+                            } else {
+                                "SET_PAUSE_MEDIA 0"
+                            });
                         }
 
                         ui.add_space(8.0);

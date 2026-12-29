@@ -7,6 +7,7 @@ pub struct AppConfig {
     pub lang: Lang,
     pub close_behavior: String, // "ASK" | "TRAY" | "QUIT"
     pub custom_minutes: u32,
+    pub pause_media: bool,
 }
 
 impl Default for AppConfig {
@@ -15,6 +16,7 @@ impl Default for AppConfig {
             lang: Lang::detect_os(),
             close_behavior: "ASK".to_string(),
             custom_minutes: 45,
+            pause_media: true,
         }
     }
 }
@@ -49,6 +51,7 @@ impl AppConfig {
                             cfg.custom_minutes = mins.clamp(1, 240);
                         }
                     }
+                    "pause_media" => cfg.pause_media = v == "true" || v == "1",
                     _ => {}
                 }
             }
@@ -64,10 +67,11 @@ impl AppConfig {
             let _ = fs::create_dir_all(parent);
         }
         let content = format!(
-            "lang={}\nclose_behavior={}\ncustom_minutes={}\n",
+            "lang={}\nclose_behavior={}\ncustom_minutes={}\npause_media={}\n",
             self.lang.code(),
             self.close_behavior,
-            self.custom_minutes
+            self.custom_minutes,
+            self.pause_media
         );
         let _ = fs::write(path, content);
     }

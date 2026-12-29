@@ -155,6 +155,10 @@ pub struct Texts {
     pub update_available: &'static str,
     pub update_btn: &'static str,
     pub updating_btn: &'static str,
+    pub after_video_btn: &'static str,
+    pub waiting_video_end: &'static str,
+    pub waiting_video_hint: &'static str,
+    pub pause_media_label: &'static str,
 }
 
 pub fn tr(lang: Lang) -> Texts {
@@ -199,6 +203,10 @@ pub fn tr(lang: Lang) -> Texts {
             update_available: "Update available:",
             update_btn: "Update & Restart",
             updating_btn: "Updating...",
+            after_video_btn: "After video ends",
+            waiting_video_end: "Waiting for video to finish...",
+            waiting_video_hint: "Will pause autoplay & put PC to sleep",
+            pause_media_label: "Pause media before sleep",
         },
         Lang::Ru => Texts {
             app_title: "Таймер Сна",
@@ -240,6 +248,10 @@ pub fn tr(lang: Lang) -> Texts {
             update_available: "Доступно обновление:",
             update_btn: "Обновить и перезапустить",
             updating_btn: "Обновление...",
+            after_video_btn: "После окончания видео",
+            waiting_video_end: "Ожидание конца видео...",
+            waiting_video_hint: "Поставит автоплей на паузу и усыпит ПК",
+            pause_media_label: "Ставить видео на паузу перед сном",
         },
         Lang::Zh => Texts {
             app_title: "睡眠定时器",
@@ -280,6 +292,10 @@ pub fn tr(lang: Lang) -> Texts {
             update_available: "发现新版本：",
             update_btn: "更新并重启",
             updating_btn: "正在更新...",
+            after_video_btn: "视频播放结束后",
+            waiting_video_end: "等待视频播放结束...",
+            waiting_video_hint: "将暂停下一集并休眠",
+            pause_media_label: "休眠前暂停媒体播放",
         },
         Lang::Ja => Texts {
             app_title: "スリープタイマー",
@@ -320,6 +336,10 @@ pub fn tr(lang: Lang) -> Texts {
             update_available: "アップデート利用可能:",
             update_btn: "更新して再起動",
             updating_btn: "更新中...",
+            after_video_btn: "视频播放结束后",
+            waiting_video_end: "等待视频播放结束...",
+            waiting_video_hint: "将暂停下一集并休眠",
+            pause_media_label: "休眠前暂停媒体播放",
         },
         Lang::Ko => Texts {
             app_title: "취침 타이머",
@@ -361,6 +381,10 @@ pub fn tr(lang: Lang) -> Texts {
             update_available: "업데이트 가능:",
             update_btn: "업데이트 및 재시작",
             updating_btn: "업데이트 중...",
+            after_video_btn: "영상 재생 종료 후",
+            waiting_video_end: "영상 종료 대기 중...",
+            waiting_video_hint: "다음 회차를 일시정지하고 절전합니다",
+            pause_media_label: "절전 전 미디어 일시정지",
         },
         Lang::Es => Texts {
             app_title: "Temporizador de apagado",
@@ -402,6 +426,10 @@ pub fn tr(lang: Lang) -> Texts {
             update_available: "Actualización disponible:",
             update_btn: "Actualizar y reiniciar",
             updating_btn: "Actualizando...",
+            after_video_btn: "영상 재생 종료 후",
+            waiting_video_end: "영상 종료 대기 중...",
+            waiting_video_hint: "다음 회차를 일시정지하고 절전합니다",
+            pause_media_label: "절전 전 미디어 일시정지",
         },
         Lang::De => Texts {
             app_title: "Sleep-Timer",
@@ -442,6 +470,10 @@ pub fn tr(lang: Lang) -> Texts {
             update_available: "Update verfügbar:",
             update_btn: "Aktualisieren & Neustart",
             updating_btn: "Wird aktualisiert...",
+            after_video_btn: "Nach Videoende",
+            waiting_video_end: "Warte auf Videoende...",
+            waiting_video_hint: "Pausiert nächste Folge & aktiviert Ruhemodus",
+            pause_media_label: "Medien vor Ruhemodus pausieren",
         },
     }
 }
