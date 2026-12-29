@@ -170,18 +170,16 @@ mod windows_smtc {
         let mut paused_via_smtc = false;
         if let Ok(op) = GlobalSystemMediaTransportControlsSessionManager::RequestAsync() {
             if let Ok(mgr) = op.get() {
-                if let Ok(sessions) = mgr.GetSessions() {
-                    for session in sessions {
-                        if let Ok(info) = session.GetPlaybackInfo() {
-                            if info.PlaybackStatus().ok()
-                                == Some(
-                                    GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing,
-                                )
-                            {
-                                if let Ok(pause_op) = session.TryPauseAsync() {
-                                    let _ = pause_op.get();
-                                    paused_via_smtc = true;
-                                }
+                if let Ok(session) = mgr.GetCurrentSession() {
+                    if let Ok(info) = session.GetPlaybackInfo() {
+                        if info.PlaybackStatus().ok()
+                            == Some(
+                                GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing,
+                            )
+                        {
+                            if let Ok(pause_op) = session.TryPauseAsync() {
+                                let _ = pause_op.get();
+                                paused_via_smtc = true;
                             }
                         }
                     }
