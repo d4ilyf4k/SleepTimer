@@ -5,6 +5,7 @@ mod config;
 mod i18n;
 mod ipc;
 mod power;
+mod updater;
 
 use config::AppConfig;
 use eframe::egui::{
@@ -16,6 +17,7 @@ use font_kit::source::SystemSource;
 use i18n::{tr, Lang};
 use ipc::DaemonStatus;
 use power::SleepMode;
+use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
 #[derive(PartialEq, Clone, Copy)]
@@ -37,6 +39,10 @@ struct SleepApp {
     close_behavior: CloseBehavior,
     remember_choice: bool,
     allow_close: bool,
+    available_update: Option<String>,
+    update_check_rx: Option<Receiver<Option<String>>>,
+    update_install_rx: Option<Receiver<Result<(), String>>>,
+    is_updating: bool,
 }
 
 impl SleepApp {
@@ -49,6 +55,11 @@ impl SleepApp {
         let lang = ipc::send_command("GET_LANG")
             .map(|c| Lang::from_code(&c))
             .unwrap_or(local_cfg.lang);
+
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(updater::check_latest_version());
+        });
 
         let close_code = ipc::send_command("GET_CLOSE").unwrap_or(local_cfg.close_behavior);
         let close_behavior = match close_code.as_str() {
@@ -86,6 +97,10 @@ impl SleepApp {
             close_behavior,
             remember_choice: false,
             allow_close: false,
+            available_update: None,
+            update_check_rx: Some(rx),
+            update_install_rx: None,
+            is_updating: false,
         }
     }
 
@@ -281,9 +296,25 @@ fn setup_theme(ctx: &egui::Context) {
 
 impl eframe::App for SleepApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        // Частая перерисовка (100 мс) для ровного хода секунд на Windows
         ctx.request_repaint_after(Duration::from_millis(100));
         let t = tr(self.lang);
+
+        // Проверяем результат фонового поиска обновлений и процесса установки
+        if let Some(ref rx) = self.update_check_rx {
+            if let Ok(found) = rx.try_recv() {
+                self.available_update = found;
+                self.update_check_rx = None;
+            }
+        }
+        if let Some(ref rx) = self.update_install_rx {
+            if let Ok(res) = rx.try_recv() {
+                self.is_updating = false;
+                self.update_install_rx = None;
+                if let Err(err) = res {
+                    self.status.last_error = Some(err);
+                }
+            }
+        }
 
         if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
@@ -304,7 +335,6 @@ impl eframe::App for SleepApp {
             }
         }
 
-        // Опрос демона каждые 200 мс
         if self.last_poll.elapsed() >= Duration::from_millis(200) {
             self.refresh_status(ctx);
         }
@@ -404,7 +434,7 @@ impl eframe::App for SleepApp {
                     .show(ui, |ui| {
                         ui.add_space(6.0);
 
-                        // Заголовок + выпадающий список из 7 языков (фиксированная ширина без скачков)
+                        // Заголовок + выбор языка
                         ui.horizontal(|ui| {
                             ui.label(
                                 RichText::new(t.app_title)
@@ -418,7 +448,7 @@ impl eframe::App for SleepApp {
                                 |ui| {
                                     egui::ComboBox::from_id_salt("lang_selector")
                                         .width(105.0)
-                                        .selected_text(format!("🌐 {}", self.lang.native_name()))
+                                        .selected_text(self.lang.native_name())
                                         .show_ui(ui, |ui| {
                                             for &item_lang in &Lang::ALL {
                                                 if ui
@@ -440,7 +470,63 @@ impl eframe::App for SleepApp {
                             );
                         });
 
-                        ui.add_space(14.0);
+                        ui.add_space(10.0);
+
+                        // Плашка автообновления (показывается только если вышла новая версия на GitHub)
+                        if let Some(ref new_ver) = self.available_update.clone() {
+                            egui::Frame::none()
+                                .fill(Color32::from_rgb(28, 46, 74))
+                                .rounding(Rounding::same(8.0))
+                                .stroke(Stroke::new(1.0_f32, Color32::from_rgb(56, 116, 203)))
+                                .inner_margin(egui::Margin::symmetric(12.0, 8.0))
+                                .show(ui, |ui| {
+                                    ui.horizontal(|ui| {
+                                        ui.label(
+                                            RichText::new(format!(
+                                                "{} {}",
+                                                t.update_available, new_ver
+                                            ))
+                                            .size(13.0)
+                                            .strong()
+                                            .color(Color32::WHITE),
+                                        );
+                                        ui.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |ui| {
+                                                let btn_text = if self.is_updating {
+                                                    t.updating_btn
+                                                } else {
+                                                    t.update_btn
+                                                };
+                                                let upd_btn = egui::Button::new(
+                                                    RichText::new(btn_text)
+                                                        .size(12.0)
+                                                        .strong()
+                                                        .color(Color32::WHITE),
+                                                )
+                                                .fill(Color32::from_rgb(56, 116, 203));
+
+                                                if ui
+                                                    .add_enabled(!self.is_updating, upd_btn)
+                                                    .clicked()
+                                                {
+                                                    self.is_updating = true;
+                                                    let tag_clone = new_ver.clone();
+                                                    let (tx, rx) = mpsc::channel();
+                                                    self.update_install_rx = Some(rx);
+                                                    std::thread::spawn(move || {
+                                                        let _ =
+                                                            tx.send(updater::download_and_install(
+                                                                &tag_clone,
+                                                            ));
+                                                    });
+                                                }
+                                            },
+                                        );
+                                    });
+                                });
+                            ui.add_space(10.0);
+                        }
 
                         // Карточка статуса
                         egui::Frame::none()
@@ -504,7 +590,7 @@ impl eframe::App for SleepApp {
                                         ui.add_space(2.0);
                                         ui.label(
                                             RichText::new(format!(
-                                                "🕒 {} {}",
+                                                "{} {}",
                                                 t.triggers_at, target_clock
                                             ))
                                             .size(13.0)
@@ -538,6 +624,7 @@ impl eframe::App for SleepApp {
 
                         ui.add_space(14.0);
 
+                        // Выбор режима питания (2 или 3 кнопки)
                         ui.label(
                             RichText::new(t.power_mode)
                                 .size(13.0)
@@ -547,7 +634,6 @@ impl eframe::App for SleepApp {
 
                         let col_count = if self.hibernate_supported { 3 } else { 2 };
                         ui.columns(col_count, |cols| {
-                            // 1. Кнопка Сон (всегда первая колонка)
                             let is_suspend = self.selected_mode == SleepMode::Suspend;
                             let btn_suspend = egui::Button::new(
                                 RichText::new(t.mode_sleep).size(13.5).color(if is_suspend {
@@ -567,7 +653,6 @@ impl eframe::App for SleepApp {
                                 self.selected_mode = SleepMode::Suspend;
                             }
 
-                            // 2. Кнопка Гибернация (только если поддерживается ОС)
                             let shutdown_col = if self.hibernate_supported {
                                 let is_hib = self.selected_mode == SleepMode::Hibernate;
                                 let btn_hib = egui::Button::new(
@@ -592,7 +677,6 @@ impl eframe::App for SleepApp {
                                 1
                             };
 
-                            // 3. Кнопка Выключение (всегда последняя колонка)
                             let is_shut = self.selected_mode == SleepMode::Shutdown;
                             let btn_shut = egui::Button::new(
                                 RichText::new(t.mode_shutdown).size(13.5).color(if is_shut {
@@ -615,6 +699,7 @@ impl eframe::App for SleepApp {
 
                         ui.add_space(14.0);
 
+                        // Быстрый старт
                         ui.label(
                             RichText::new(t.quick_start)
                                 .size(13.0)
@@ -636,6 +721,7 @@ impl eframe::App for SleepApp {
 
                         ui.add_space(14.0);
 
+                        // Своё время
                         ui.label(
                             RichText::new(t.custom_time)
                                 .size(13.0)
@@ -681,6 +767,7 @@ impl eframe::App for SleepApp {
 
                         ui.add_space(14.0);
 
+                        // Кнопка отмены
                         if self.status.active {
                             let cancel_btn = egui::Button::new(
                                 RichText::new(t.cancel_btn)
@@ -698,7 +785,7 @@ impl eframe::App for SleepApp {
                             ui.add_space(8.0);
                         }
 
-                        // Чекбокс автозапуска при старте ОС
+                        // Чекбокс автозапуска
                         if ui
                             .checkbox(&mut self.autostart_enabled, t.autostart_label)
                             .changed()
@@ -759,6 +846,7 @@ impl eframe::App for SleepApp {
 }
 
 fn main() -> eframe::Result<()> {
+    updater::cleanup_old_binary();
     if std::env::args().any(|arg| arg == "--daemon") {
         ipc::run_daemon();
         return Ok(());
