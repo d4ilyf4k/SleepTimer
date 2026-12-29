@@ -60,15 +60,9 @@ fn main() {
     #[cfg(windows)]
     {
         let mut res = winresource::WindowsResource::new();
-        res.set_icon(ico_path.to_str().unwrap());
-        res.set("ProductName", "Sleep Timer");
-        res.set(
-            "FileDescription",
-            "Cross-platform sleep and hibernate timer",
-        );
-        res.set("CompanyName", "d4ilyf4k");
-        res.set("OriginalFilename", "SleepTimer.exe");
-        res.set("LegalCopyright", "Copyright (c) 2026 d4ilyf4k");
-        res.compile().expect("Не удалось вшить ресурсы в .exe");
+        res.set_icon(&ico_path.to_string_lossy());
+        res.set("ProductName", "SleepTimer");
+        res.set("FileDescription", "SleepTimer");
+        res.compile().expect("Failed to compile Windows resources");
     }
 }
