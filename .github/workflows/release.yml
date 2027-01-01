@@ -246,14 +246,26 @@ jobs:
   winget:
     name: Publish to WinGet
     needs: release
-    runs-on: ubuntu-latest
-    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: windows-latest
+    if: false
+    permissions:
+      contents: read
 
     steps:
       - name: Submit PR to microsoft/winget-pkgs
-        uses: vedantmgoyal9/winget-releaser@main
-        with:
-          identifier: d4ilyf4k.SleepTimer
-          version: ${{ github.ref_name }}
-          installers-regex: 'SleepTimer-Windows-x64\.zip$'
-          token: ${{ secrets.WINGET_TOKEN }}
+        shell: pwsh
+        env:
+          WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = $env:REF_NAME.TrimStart('v')
+          $url = "https://github.com/d4ilyf4k/SleepTimer/releases/download/$env:REF_NAME/SleepTimer-Windows-x64.zip"
+
+          Invoke-WebRequest -Uri "https://github.com/microsoft/winget-create/releases/download/v1.28.1.0/wingetcreate.exe" -OutFile wingetcreate.exe
+
+          .\wingetcreate.exe update d4ilyf4k.SleepTimer `
+            --version $version `
+            --urls $url `
+            --token $env:WINGET_TOKEN `
+            --submit
