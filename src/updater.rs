@@ -8,13 +8,16 @@ use std::time::Duration;
 const REPO_API_LATEST: &str = "https://api.github.com/repos/d4ilyf4k/SleepTimer/releases/latest";
 const REPO_RELEASES_DL: &str = "https://github.com/d4ilyf4k/SleepTimer/releases/download";
 
-/// Удаляет временные .old файлы, оставшиеся после обновления на Windows
+/// Удаляет временные .old файлы, оставшиеся после обновления на Windows, и временный файл в TEMP
 pub fn cleanup_old_binary() {
+    let temp_candidate = env::temp_dir().join("SleepTimer_update.exe");
+    let _ = fs::remove_file(temp_candidate);
+
     if let Ok(exe) = env::current_exe() {
         if let Some(dir) = exe.parent() {
             let dir_clone = dir.to_path_buf();
             std::thread::spawn(move || {
-                for _ in 0..6 {
+                for _ in 0..10 {
                     if let Ok(entries) = fs::read_dir(&dir_clone) {
                         for entry in entries.flatten() {
                             let path = entry.path();
@@ -28,13 +31,12 @@ pub fn cleanup_old_binary() {
                             }
                         }
                     }
-                    std::thread::sleep(Duration::from_millis(300));
+                    std::thread::sleep(Duration::from_millis(350));
                 }
             });
         }
     }
 }
-
 
 fn parse_semver(tag: &str) -> Option<(u32, u32, u32)> {
     let clean = tag.trim().trim_start_matches(['v', 'V']);
@@ -64,7 +66,7 @@ fn extract_tag_name(json: &str) -> Option<String> {
     Some(val_start[..end_quote].to_string())
 }
 
-/// Возвращает Some("v1.5.0"), если на GitHub доступна более новая версия
+/// Возвращает Some("v1.5.2"), если на GitHub доступна более новая версия
 pub fn check_latest_version() -> Option<String> {
     let resp = ureq::get(REPO_API_LATEST)
         .set("User-Agent", "SleepTimer-Updater")
@@ -154,17 +156,6 @@ fn extract_binary_from_archive(
     }
 }
 
-fn log_step(dir: &Path, msg: &str) {
-    use std::io::Write;
-    if let Ok(mut f) = fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(dir.join("update_error.log"))
-    {
-        let _ = writeln!(f, "{msg}");
-    }
-}
-
 pub fn download_and_install(tag: &str) -> Result<(), String> {
     let res = download_and_install_inner(tag);
     if let Err(ref err) = res {
@@ -197,12 +188,15 @@ fn download_and_install_inner(tag: &str) -> Result<(), String> {
         .parent()
         .ok_or_else(|| "Cannot determine binary directory".to_string())?;
 
-    let staged_exe = parent_dir.join(if cfg!(windows) {
-        "SleepTimer.exe.new"
+    // Распаковываем в системный TEMP, чтобы не оставлять хвостов .new в рабочей папке
+    let temp_dir = env::temp_dir();
+    let staged_exe = temp_dir.join(if cfg!(windows) {
+        format!("SleepTimer_update_{}.exe", std::process::id())
     } else {
-        "SleepTimer.new"
+        format!("SleepTimer_update_{}", std::process::id())
     });
 
+    let _ = fs::remove_file(&staged_exe);
     extract_binary_from_archive(asset, &archive_bytes, &staged_exe)?;
 
     #[cfg(unix)]
@@ -219,8 +213,13 @@ fn download_and_install_inner(tag: &str) -> Result<(), String> {
         let _ = crate::ipc::send_command("QUIT");
         std::thread::sleep(Duration::from_millis(250));
 
-        fs::rename(&staged_exe, &current_exe)
-            .map_err(|e| format!("Failed to replace binary: {e}"))?;
+        // На случай если /tmp и папка бинарника на разных разделах диска:
+        // пробуем rename, при EXDEV делаем copy + remove
+        if fs::rename(&staged_exe, &current_exe).is_err() {
+            fs::copy(&staged_exe, &current_exe)
+                .map_err(|e| format!("Failed to copy binary from temp: {e}"))?;
+            let _ = fs::remove_file(&staged_exe);
+        }
 
         let _ = fs::remove_file(parent_dir.join("update_error.log"));
 
@@ -247,26 +246,45 @@ fn download_and_install_inner(tag: &str) -> Result<(), String> {
         use std::os::windows::process::CommandExt;
         const CREATE_NEW_PROCESS_GROUP: u32 = 0x00000200;
 
-        let mut zone_os = staged_exe.as_os_str().to_os_string();
-        zone_os.push(":Zone.Identifier");
-        let _ = fs::remove_file(PathBuf::from(zone_os));
+        // 1. Останавливаем фоновый демон заранее, чтобы он отпустил текущий .exe
+        let _ = crate::ipc::send_command("QUIT");
+        std::thread::sleep(Duration::from_millis(250));
 
-        let mut old_os = current_exe.as_os_str().to_os_string();
-        old_os.push(".old");
-        let old_exe = PathBuf::from(old_os);
+        // 2. Уникальное имя .old с PID, чтобы не конфликтовать с недавними копиями
+        let old_exe = parent_dir.join(format!("SleepTimer_{}.exe.old", std::process::id()));
         let _ = fs::remove_file(&old_exe);
 
-        if let Err(e) = fs::rename(&current_exe, &old_exe) {
-            log_step(parent_dir, &format!("Rename current failed: {e}"));
-            return Err(format!("Rename current failed: {e}"));
+        // 3. Переименовываем запущенный текущий exe -> .old
+        fs::rename(&current_exe, &old_exe).map_err(|e| {
+            let _ = fs::remove_file(&staged_exe);
+            format!("Rename current exe failed: {e}")
+        })?;
+
+        // 4. Копируем новый бинарник из TEMP на место SleepTimer.exe с retry (на случай проверки Defender)
+        let mut copy_ok = false;
+        let mut last_err = String::new();
+        for _ in 0..10 {
+            match fs::copy(&staged_exe, &current_exe) {
+                Ok(_) => {
+                    copy_ok = true;
+                    break;
+                }
+                Err(e) => {
+                    last_err = e.to_string();
+                    std::thread::sleep(Duration::from_millis(120));
+                }
+            }
         }
 
-        if let Err(e) = fs::rename(&staged_exe, &current_exe) {
-            log_step(parent_dir, &format!("Rename .new failed: {e}"));
+        let _ = fs::remove_file(&staged_exe);
+
+        if !copy_ok {
+            // Откатываем старый бинарник на место, чтобы пользователь не остался без программы
             let _ = fs::rename(&old_exe, &current_exe);
-            return Err(format!("Rename .new failed: {e}"));
+            return Err(format!("Copy updated exe failed: {last_err}"));
         }
 
+        // 5. Запускаем обновлённую версию и завершаем старый процесс
         match Command::new(&current_exe)
             .arg("--updated")
             .creation_flags(CREATE_NEW_PROCESS_GROUP)
@@ -280,8 +298,8 @@ fn download_and_install_inner(tag: &str) -> Result<(), String> {
                 std::process::exit(0);
             }
             Err(e) => {
-                log_step(parent_dir, &format!("Spawn failed: {e}"));
-                return Err(format!("Spawn failed: {e}"));
+                let _ = fs::rename(&old_exe, &current_exe);
+                Err(format!("Spawn updated exe failed: {e}"))
             }
         }
     }
